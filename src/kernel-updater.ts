@@ -58,6 +58,18 @@ function majorFromVersion(ver: string, fallback = 141): number {
   return m ? Number(m[1]) : fallback;
 }
 
+export function compareVersions(a: string, b: string): number {
+  const pa = String(a || '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 4);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}
+
 export async function listInstalledKernels(): Promise<KernelEntry[]> {
   const activePath = getSetting('chrome_path', '').toLowerCase();
   const list: KernelEntry[] = [];
@@ -124,7 +136,12 @@ export async function listInstalledKernels(): Promise<KernelEntry[]> {
     }
   }
 
-  list.sort((a, b) => Number(b.active) - Number(a.active) || b.major - a.major);
+  list.sort(
+    (a, b) =>
+      Number(b.active) - Number(a.active) ||
+      compareVersions(b.version, a.version) ||
+      Number(b.installedInApp) - Number(a.installedInApp),
+  );
   return list;
 }
 
@@ -196,7 +213,7 @@ export async function getKernelStatus(checkOnline = false): Promise<KernelStatus
     const now = new Date().toISOString();
     setSetting('kernel_last_checked_at', now);
     if (latestOnlineStable) {
-      latestOnlineStable.updateAvailable = latestOnlineStable.major > activeMajor;
+      latestOnlineStable.updateAvailable = compareVersions(latestOnlineStable.version, activeVersion) > 0;
       setSetting('kernel_latest_cache', JSON.stringify(latestOnlineStable));
     }
   } else {
@@ -205,7 +222,7 @@ export async function getKernelStatus(checkOnline = false): Promise<KernelStatus
       if (cached) {
         latestOnlineStable = JSON.parse(cached);
         if (latestOnlineStable) {
-          latestOnlineStable.updateAvailable = latestOnlineStable.major > activeMajor;
+          latestOnlineStable.updateAvailable = compareVersions(latestOnlineStable.version, activeVersion) > 0;
         }
       }
     } catch {}
@@ -255,14 +272,41 @@ export async function activateKernel(exePath: string): Promise<{ ok: boolean; ac
  * Downloads & installs the latest online portable Chromium release (Ungoogled-Chromium x64)
  * straight into C:\DannyBrowser\browser\chromium-<major>\ and activates it!
  */
-export async function downloadAndInstallLatestKernel(): Promise<{ ok: boolean; activePath: string; version: string; profilesSynced: number }> {
+export async function downloadAndInstallLatestKernel(): Promise<{
+  ok: boolean;
+  alreadyLatest?: boolean;
+  previousVersion: string;
+  activePath: string;
+  version: string;
+  profilesSynced: number;
+}> {
   const latest = await checkOnlineLatestChromium();
   if (!latest || !latest.downloadUrl) {
     throw new Error('Không lấy được link tải bản Chromium mới nhất từ máy chủ');
   }
 
-  const targetDir = join(BROWSER_ROOT, `chromium-${latest.major}`);
-  const zipPath = join(BROWSER_ROOT, `download-chromium-${latest.major}.zip`);
+  const currentPath = getSetting('chrome_path', '');
+  const currentVersion = getSetting('active_chrome_version', '') || (await readExeVersion(currentPath)) || '141.0.7390.125';
+
+  // If already running the latest (or newer) version, avoid redundant download and just ensure fingerprints are synced
+  if (currentPath && existsSync(currentPath) && compareVersions(latest.version, currentVersion) <= 0) {
+    const profilesSynced = syncAllProfileFingerprintsToKernel(currentVersion);
+    setSetting('kernel_latest_cache', JSON.stringify({ ...latest, updateAvailable: false }));
+    setSetting('kernel_last_checked_at', new Date().toISOString());
+    return {
+      ok: true,
+      alreadyLatest: true,
+      previousVersion: currentVersion,
+      activePath: currentPath,
+      version: currentVersion,
+      profilesSynced,
+    };
+  }
+
+  // Use version-scoped directory so minor/patch upgrades never collide with an open browser binary (zero EBUSY!)
+  const safeVerTag = latest.version.replace(/[^0-9.]/g, '') || String(latest.major);
+  const targetDir = join(BROWSER_ROOT, `chromium-${safeVerTag}`);
+  const zipPath = join(BROWSER_ROOT, `download-chromium-${safeVerTag}.zip`);
   mkdirSync(BROWSER_ROOT, { recursive: true });
 
   const res = await fetch(latest.downloadUrl, {
@@ -282,7 +326,7 @@ export async function downloadAndInstallLatestKernel(): Promise<{ ok: boolean; a
   );
   rmSync(zipPath, { force: true });
 
-  // Locate extracted chrome.exe (nested 1 level inside zip folder)
+  // Locate extracted chrome.exe (root or nested 1 level inside zip folder)
   let foundExe = join(targetDir, 'chrome.exe');
   if (!existsSync(foundExe)) {
     for (const d of readdirSync(targetDir, { withFileTypes: true })) {
@@ -298,10 +342,20 @@ export async function downloadAndInstallLatestKernel(): Promise<{ ok: boolean; a
     throw new Error('Đã giải nén nhưng không tìm thấy chrome.exe trong gói cập nhật');
   }
 
+  const installedVersion = (await readExeVersion(foundExe)) || latest.version;
   setSetting('chrome_path', foundExe);
-  setSetting('active_chrome_version', latest.version);
-  const profilesSynced = syncAllProfileFingerprintsToKernel(latest.version);
-  return { ok: true, activePath: foundExe, version: latest.version, profilesSynced };
+  setSetting('active_chrome_version', installedVersion);
+  setSetting('kernel_latest_cache', JSON.stringify({ ...latest, version: installedVersion, updateAvailable: false }));
+  setSetting('kernel_last_checked_at', new Date().toISOString());
+  const profilesSynced = syncAllProfileFingerprintsToKernel(installedVersion);
+  return {
+    ok: true,
+    alreadyLatest: false,
+    previousVersion: currentVersion,
+    activePath: foundExe,
+    version: installedVersion,
+    profilesSynced,
+  };
 }
 
 /**

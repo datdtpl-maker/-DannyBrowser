@@ -89,8 +89,9 @@ const DESKTOP_SCREENS = [
 export function generateFingerprint(os: OsType = 'windows', overrides?: Partial<FingerprintConfig>): FingerprintConfig {
   const seed = overrides?.seed ?? Math.floor(100_000 + Math.random() * 899_999_999);
   const rnd = mulberry32(seed);
-  const chromeFull = pick(CHROME_VERSIONS, rnd);
-  const chromeMajor = chromeFull.split('.')[0];
+  const overrideMajor = overrides?.chromeMajor ? String(overrides.chromeMajor).replace(/[^0-9]/g, '') : '';
+  const chromeFull = overrideMajor ? `${overrideMajor}.0.0.0` : pick(CHROME_VERSIONS, rnd);
+  const chromeMajor = overrideMajor || chromeFull.split('.')[0];
 
   let userAgent = '';
   let platform = 'Win32';

@@ -354,6 +354,14 @@ export async function openProfile(
     }
 
     const fp = parseProfileFingerprint(profile);
+    // Always keep runtime fingerprint chromeMajor & UA aligned with the currently active Chromium kernel
+    const activeMajor = String(getSetting('active_chrome_version', '')).match(/^(\d+)/)?.[1];
+    if (activeMajor && fp.chromeMajor !== activeMajor) {
+      fp.chromeMajor = activeMajor;
+      if (fp.userAgent) {
+        fp.userAgent = fp.userAgent.replace(/Chrome\/\d+\.\d+\.\d+\.\d+/g, `Chrome/${activeMajor}.0.0.0`);
+      }
+    }
     const profileRoot = join(PROFILES_DATA_DIR, `profile_${profile.id}`);
     const userDataDir = join(profileRoot, 'user-data');
     mkdirSync(userDataDir, { recursive: true });

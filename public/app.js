@@ -1174,12 +1174,24 @@ async function loadKernelsAndOmni(checkOnline = false) {
       api('/api/omni-link/status'),
     ]);
     if ($('kernelActiveBadge')) $('kernelActiveBadge').textContent = `Chromium ${k.activeMajor} (${k.activeVersion})`;
-    if ($('navKernelPill')) $('navKernelPill').textContent = String(k.activeMajor);
+    const hasUpdate = Boolean(k.latestOnlineStable && k.latestOnlineStable.updateAvailable);
+    if ($('navKernelPill')) {
+      $('navKernelPill').textContent = hasUpdate ? `${k.activeMajor}→${k.latestOnlineStable.major}` : String(k.activeMajor);
+      $('navKernelPill').style.background = hasUpdate ? 'var(--accent, #2563eb)' : '';
+      $('navKernelPill').style.color = hasUpdate ? '#fff' : '';
+    }
     if ($('kernelActivePath')) $('kernelActivePath').textContent = k.activePath;
     if ($('kernelOnlineLatest')) {
       $('kernelOnlineLatest').textContent = k.latestOnlineStable
-        ? `${k.latestOnlineStable.version} (${k.latestOnlineStable.source})${k.latestOnlineStable.updateAvailable ? ' — CÓ BẢN MỚI' : ' — Đang mới nhất'}`
+        ? `${k.latestOnlineStable.version} (${k.latestOnlineStable.source})${hasUpdate ? ' — CÓ BẢN MỚI' : ' — Đang mới nhất'}`
         : 'Bấm "Kiểm tra bản mới Online" để quét';
+    }
+    if ($('btnInstallLatestKernel')) {
+      $('btnInstallLatestKernel').textContent = hasUpdate
+        ? `Tải & Cài bản mới (${k.latestOnlineStable.version})`
+        : `Tải & Cài Chromium mới nhất`;
+      $('btnInstallLatestKernel').classList.toggle('btn-success', hasUpdate);
+      $('btnInstallLatestKernel').classList.toggle('btn-primary', !hasUpdate);
     }
     const tbody = $('kernelsTbody');
     if (tbody) {
@@ -1223,20 +1235,46 @@ window.activateKernel = async (exePath) => {
 };
 if ($('btnCheckKernelOnline')) {
   $('btnCheckKernelOnline').onclick = async () => {
-    toast('Đang kiểm tra bản cập nhật Chromium mới nhất...');
-    await loadKernelsAndOmni(true);
-    toast('Đã hoàn tất kiểm tra bản cập nhật nhân trình duyệt');
+    const btn = $('btnCheckKernelOnline');
+    btn.disabled = true;
+    try {
+      toast('Đang quét bản cập nhật Chromium mới nhất Online...');
+      const k = await api('/api/kernels?checkOnline=1');
+      await loadKernelsAndOmni(false);
+      if (k.latestOnlineStable?.updateAvailable) {
+        toast(`Có bản mới: Chromium ${k.latestOnlineStable.version} — bấm "Tải & Cài bản mới" để nâng cấp & dùng ngay!`);
+      } else {
+        toast(`Đang dùng bản mới nhất: Chromium ${k.activeVersion}`);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
   };
 }
 if ($('btnInstallLatestKernel')) {
   $('btnInstallLatestKernel').onclick = async () => {
+    const btn = $('btnInstallLatestKernel');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Đang tải & cài đặt...';
     try {
-      toast('Đang tải & cài đặt Chromium bản mới nhất (có thể mất 1-2 phút)...');
+      toast('Đang tải & cài đặt Chromium mới nhất (1-2 phút, tự động kích hoạt sau khi xong)...');
       const r = await api('/api/kernels/install-latest', { method: 'POST', body: '{}' });
-      toast(`Đã cài & kích hoạt Chromium ${r.version} (${r.profilesSynced} vân tay đã cập nhật)`);
+      if (r.alreadyLatest) {
+        toast(`Đang dùng bản mới nhất Chromium ${r.version} (${r.profilesSynced} profile đã đồng bộ)`);
+      } else {
+        toast(`Đã nâng cấp Chromium ${r.previousVersion} → ${r.version}, tự kích hoạt & đồng bộ ${r.profilesSynced} vân tay!`);
+      }
       await loadKernelsAndOmni(false);
+      await loadSettings();
+      await refreshAll();
     } catch (err) {
       toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      if (btn.textContent === 'Đang tải & cài đặt...') btn.textContent = origText;
     }
   };
 }
