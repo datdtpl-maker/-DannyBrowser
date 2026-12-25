@@ -10,15 +10,16 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <!-- Sidebar -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-icon">DB</div>
         <div class="brand-meta">
-          <div class="brand-title">DannyBrowser <span style="font-size:11px;color:#60a5fa;font-weight:600">v2.0</span></div>
-          <div class="brand-sub"><span class="badge-unlimited">UNLIMITED • RUST NATIVE</span></div>
+          <div class="brand-title">DannyBrowser <span style="font-size:11px;color:#60a5fa;font-weight:600">v2.1</span></div>
+          <div class="brand-sub"><span class="badge-unlimited">UNLIMITED • RUST</span></div>
         </div>
+        <button class="btn-collapse-sidebar" id="btnCollapseSidebar" title="Thu gọn / Mở rộng thanh bên">⇄</button>
       </div>
 
       <nav class="nav">
@@ -107,40 +108,50 @@
 
       <!-- TAB 1: PROFILES -->
       <section class="tab-panel active" id="tab-profiles">
-        <div class="kpi-strip">
-          <div class="kpi-card">
-            <div class="kpi-label">Tổng Profile</div>
-            <div class="kpi-val" id="kpiProfiles">0</div>
-            <div class="kpi-note">Không giới hạn</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Đang chạy</div>
-            <div class="kpi-val text-green" id="kpiRunning">0</div>
-            <div class="kpi-note">Phiên Chrome cô lập</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Kho Proxy</div>
-            <div class="kpi-val" id="kpiProxies">0</div>
-            <div class="kpi-note" id="kpiProxiesAlive">0 sống</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">AI Workflows</div>
-            <div class="kpi-val" id="kpiWorkflows">0</div>
-            <div class="kpi-note">Code JS + Visual Steps</div>
+        <!-- Slim Operator Metrics Strip -->
+        <div class="metrics-bar">
+          <div class="metric-chip">Tổng Profile: <strong id="kpiProfiles">0</strong></div>
+          <div class="metric-chip green">Đã login Gmail: <strong id="kpiLoggedIn">0</strong></div>
+          <div class="metric-chip amber">Cần login: <strong id="kpiNeedLogin">0</strong></div>
+          <div class="metric-chip blue">Đang mở: <strong id="kpiRunning">0</strong></div>
+          <div class="metric-chip">Proxy: <strong id="kpiProxies">0</strong> <span class="hint" id="kpiProxiesAlive"></span></div>
+          <span id="kpiWorkflows" hidden>0</span>
+        </div>
+
+        <!-- Group Chips + Login State Filter -->
+        <div class="filter-strip">
+          <div class="chip-group" id="groupFilterChips"></div>
+          <div class="chip-group" id="loginFilterChips">
+            <button class="filter-chip active" data-login="">Tất cả</button>
+            <button class="filter-chip" data-login="logged_in">Đã login</button>
+            <button class="filter-chip" data-login="need_login">Cần login</button>
+            <button class="filter-chip" data-login="running">Đang mở</button>
           </div>
         </div>
 
+        <!-- Clean Action Toolbar -->
         <div class="toolbar">
           <div class="toolbar-left">
-            <input type="search" id="profileSearch" class="input" placeholder="Tìm theo tên, ID, tag, ghi chú..." />
-            <select id="profileGroupFilter" class="select">
+            <input type="search" id="profileSearch" class="input" placeholder="Tìm nhanh tên, email, ID, ghi chú..." />
+            <select id="profileGroupFilter" class="select" style="display:none">
               <option value="">Tất cả nhóm</option>
             </select>
           </div>
           <div class="toolbar-right">
-            <button class="btn btn-secondary" id="btnBatchCreate">Tạo hàng loạt</button>
-            <button class="btn btn-success" id="btnBatchOpen">Mở đã chọn</button>
-            <button class="btn btn-danger-outline" id="btnBatchDelete">Xóa đã chọn</button>
+            <button class="btn btn-primary" id="btnOpenBulkMail">+ Nhập danh sách Mail</button>
+            <button class="btn btn-secondary" id="btnBatchCreate">Tạo trống hàng loạt</button>
+          </div>
+        </div>
+
+        <!-- Contextual Bulk Bar (appears when checkboxes selected) -->
+        <div class="bulk-bar" id="bulkSelectionBar" hidden>
+          <div>Đã chọn <strong id="bulkSelectedCount">0</strong> profile</div>
+          <div class="row-actions">
+            <button class="btn btn-sm btn-success" id="btnBatchOpen">Mở đã chọn</button>
+            <select id="bulkMoveGroupSelect" class="select" style="width:155px;padding:4.5px 8px;font-size:12px"></select>
+            <button class="btn btn-sm btn-secondary" id="btnBulkMoveGroup">Chuyển nhóm</button>
+            <button class="btn btn-sm btn-danger-outline" id="btnBatchDelete">Xóa đã chọn</button>
+            <button class="btn btn-sm btn-ghost" id="btnBulkClearSel">Bỏ chọn</button>
           </div>
         </div>
 
@@ -149,13 +160,10 @@
             <thead>
               <tr>
                 <th style="width:36px"><input type="checkbox" id="checkAllProfiles" /></th>
-                <th style="width:62px">ID</th>
-                <th>Tên Profile</th>
-                <th>Nhóm</th>
-                <th>Hệ điều hành / Vân tay</th>
-                <th>Proxy</th>
-                <th>Trạng thái</th>
-                <th style="text-align:right">Thao tác</th>
+                <th style="width:205px">Profile / Nhóm</th>
+                <th>Tài khoản Gmail & Cookies</th>
+                <th style="width:230px">Proxy & Thiết bị</th>
+                <th style="width:128px;text-align:right">Thao tác</th>
               </tr>
             </thead>
             <tbody id="profilesTbody"></tbody>
@@ -677,6 +685,53 @@
       <div class="modal-foot">
         <button class="btn btn-ghost" id="cancelProfileModal">Hủy</button>
         <button class="btn btn-primary" id="saveProfileModal">Lưu Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: BULK IMPORT GMAIL LIST -> AUTO CREATE PROFILES -->
+  <div class="modal-backdrop" id="bulkMailModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Nhập danh sách Mail — Tạo hàng loạt Profile</h3>
+        <button class="btn-icon" id="closeBulkMailModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-stack">
+          <div>
+            <label>Danh sách tài khoản (mỗi dòng 1 mail: email|password|recovery|2fa_secret hoặc email:password)</label>
+            <textarea id="bmAccountsText" class="textarea mono" rows="7" placeholder="mail1@gmail.com|MatKhau123|mailkhoiphuc@gmail.com|JBSWY3DPEHPK3PXP&#10;mail2@gmail.com|MatKhau456"></textarea>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label>Chọn nhóm có sẵn</label>
+              <select id="bmGroupId" class="select"></select>
+            </div>
+            <div>
+              <label>Hoặc tạo nhóm mới (vd: gmail-moi)</label>
+              <input id="bmNewGroupName" class="input" placeholder="Để trống nếu dùng nhóm bên trái" />
+            </div>
+            <div>
+              <label>Phân bổ Proxy</label>
+              <select id="bmProxyMode" class="select">
+                <option value="round-robin">Tự xoay vòng đều qua 5 Proxy kho</option>
+                <option value="direct">Mạng trực tiếp (Direct)</option>
+              </select>
+            </div>
+            <div>
+              <label>Hệ điều hành (Vân tay Chromium 141)</label>
+              <select id="bmOs" class="select">
+                <option value="windows">Windows 11 (Desktop)</option>
+                <option value="macos">macOS Sonoma</option>
+                <option value="android">Android 14 (Mobile)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="cancelBulkMailModal">Hủy</button>
+        <button class="btn btn-primary" id="saveBulkMailModal">Tạo Profile hàng loạt</button>
       </div>
     </div>
   </div>

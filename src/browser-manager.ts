@@ -528,14 +528,25 @@ export async function closeProfile(profileId: number): Promise<boolean> {
   try {
     const liveCookies = await readAllCookiesViaCdp(sess.context, sess.page);
     const prof = getProfile(profileId);
-    let existingCount = 0;
+    let existingArr: any[] = [];
     try {
       const arr = JSON.parse(prof?.cookies_json || '[]');
-      if (Array.isArray(arr)) existingCount = arr.length;
+      if (Array.isArray(arr)) existingArr = arr;
     } catch {}
+    const existingHasGoogle = existingArr.some(
+      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
+    );
+    const liveHasGoogle = liveCookies.some(
+      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
+    );
 
-    // Never overwrite thousands of migrated cookies with an empty/aborted launch
-    if (liveCookies.length > 0 && (existingCount === 0 || liveCookies.length >= Math.floor(existingCount * 0.4))) {
+    // Never overwrite valid saved Google auth cookies if a launch was aborted/empty
+    const safeToOverwrite =
+      liveCookies.length > 0 &&
+      (existingArr.length === 0 || liveCookies.length >= Math.floor(existingArr.length * 0.4)) &&
+      (!existingHasGoogle || liveHasGoogle);
+
+    if (safeToOverwrite) {
       updateProfile(profileId, { cookies_json: JSON.stringify(liveCookies), status: 'stopped' });
     } else {
       updateProfile(profileId, { status: 'stopped' });

@@ -362,6 +362,117 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const closed = await closeAllProfiles();
     return sendJson(res, 200, { closed });
   }
+  if (path === '/api/profiles/bulk-move-group' && method === 'POST') {
+    const b = await readJson<{ profileIds: number[]; groupId: number | null }>();
+    const ids = Array.isArray(b.profileIds) ? b.profileIds.map(Number).filter((n) => n > 0) : [];
+    if (ids.length === 0) return sendJson(res, 400, { error: 'Chưa chọn profile nào' });
+    const stmt = getDb().prepare(`UPDATE profiles SET group_id = ? WHERE id = ?`);
+    let moved = 0;
+    for (const pid of ids) {
+      moved += Number(stmt.run(b.groupId ?? null, pid).changes);
+    }
+    return sendJson(res, 200, { ok: true, moved });
+  }
+  if (path === '/api/profiles/bulk-import-accounts' && method === 'POST') {
+    const b = await readJson<{
+      accountsText: string;
+      groupId?: number | null;
+      newGroupName?: string;
+      namePrefix?: string;
+      os?: OsType;
+      proxyMode?: 'round-robin' | 'direct' | 'specific';
+      proxyId?: number | null;
+      startupUrl?: string;
+    }>();
+    const rawLines = String(b.accountsText || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (rawLines.length === 0) {
+      return sendJson(res, 400, { error: 'Hãy dán ít nhất 1 dòng tài khoản (email|password|recovery|2fa)' });
+    }
+
+    let targetGroupId: number | null = b.groupId ?? null;
+    if (!targetGroupId && b.newGroupName?.trim()) {
+      const grp = createGroup(b.newGroupName.trim(), '#059669', 'Nhóm tạo từ nhập danh sách Gmail');
+      targetGroupId = grp.id;
+    }
+
+    const proxies = listProxies();
+    const existingCount = listProfiles().length;
+    const created: any[] = [];
+    const now = new Date().toISOString();
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const parts = rawLines[i].split(/[|\t;]/).map((s) => s.trim());
+      // Support email:password fallback when no pipe/tab separator
+      const email = parts[0].includes(':') && parts.length === 1 ? parts[0].split(':')[0].trim() : parts[0];
+      const password = parts[0].includes(':') && parts.length === 1 ? parts[0].split(':').slice(1).join(':').trim() : (parts[1] || '');
+      const recovery = parts[2] || '';
+      const rawTotp = parts[3] || '';
+      const totpClean = normalizeTotpSecret(rawTotp);
+      if (!email) continue;
+
+      let assignedProxyId: number | null = null;
+      if (b.proxyMode === 'specific' && b.proxyId) {
+        assignedProxyId = Number(b.proxyId);
+      } else if (b.proxyMode !== 'direct' && proxies.length > 0) {
+        assignedProxyId = proxies[i % proxies.length].id;
+      }
+
+      const profName = b.namePrefix?.trim()
+        ? `${b.namePrefix.trim()} ${existingCount + i + 1}`
+        : `${existingCount + i + 1} - ${email.split('@')[0]}`;
+
+      const prof = createProfile({
+        name: profName,
+        group_id: targetGroupId,
+        proxy_id: assignedProxyId,
+        os: b.os || 'windows',
+        notes: recovery ? `Recovery: ${recovery}` : `Imported Gmail`,
+        tags: `gmail:${email}`,
+        startup_url: b.startupUrl?.trim() || 'https://accounts.google.com/',
+      });
+
+      getDb()
+        .prepare(`UPDATE profiles SET account_email = ?, account_password = ?, totp_secret = ?, login_status = 'need_login' WHERE id = ?`)
+        .run(email, password, totpClean, prof.id);
+
+      if (totpClean.length >= 8) {
+        getDb()
+          .prepare(`INSERT INTO totp_entries (label, issuer, account, secret, profile_id, created_at) VALUES (?, 'Google', ?, ?, ?, ?)`)
+          .run(`Gmail #${prof.id}`, email, totpClean, prof.id, now);
+      }
+      created.push({ id: prof.id, name: prof.name, email, proxy_id: assignedProxyId, has2fa: totpClean.length >= 8 });
+    }
+
+    return sendJson(res, 201, { ok: true, count: created.length, groupId: targetGroupId, items: created });
+  }
+  const profCheckLogin = path.match(/^\/api\/profiles\/(\d+)\/check-login$/);
+  if (profCheckLogin && method === 'POST') {
+    const pid = Number(profCheckLogin[1]);
+    const wasRunning = listRunningSessions().some((s) => s.profileId === pid);
+    const sess = await openProfile(pid, { windowMode: wasRunning ? 'tile' : 'hidden', skipStartupUrl: true });
+    try {
+      await sess.page.goto('https://www.google.com/', { waitUntil: 'domcontentloaded', timeout: 25000 });
+      await sess.page.waitForTimeout(1200);
+      const resEval = await sess.page.evaluate(() => {
+        const acc = document.querySelector('a[href*="SignOutOptions"], a[aria-label*="@"]');
+        const signIn = document.querySelector('a[href*="ServiceLogin"]');
+        return { acc: acc ? acc.getAttribute('aria-label') : null, signIn: Boolean(signIn) };
+      });
+      const emailMatch = String(resEval.acc || '').match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
+      const loggedIn = Boolean(resEval.acc && !resEval.signIn);
+      getDb()
+        .prepare(`UPDATE profiles SET login_status = ?, account_email = COALESCE(NULLIF(?, ''), account_email) WHERE id = ?`)
+        .run(loggedIn ? 'logged_in' : 'need_login', emailMatch ? emailMatch[0].toLowerCase() : '', pid);
+      if (!wasRunning) await closeProfile(pid);
+      return sendJson(res, 200, { ok: true, profileId: pid, loggedIn, accountLabel: resEval.acc || '', email: emailMatch ? emailMatch[0] : '' });
+    } catch (err: any) {
+      if (!wasRunning) await closeProfile(pid).catch(() => {});
+      return sendJson(res, 500, { error: err?.message || String(err) });
+    }
+  }
   const profIdMatch = path.match(/^\/api\/profiles\/(\d+)$/);
   if (profIdMatch && method === 'GET') {
     const p = getProfile(Number(profIdMatch[1]));

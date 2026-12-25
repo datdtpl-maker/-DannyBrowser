@@ -228,10 +228,17 @@ export function getDb(): DatabaseSync {
     );
   `);
 
-  // Non-destructive column migration for existing DBs (totp_secret per profile)
-  try {
-    db.exec(`ALTER TABLE profiles ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`);
-  } catch {}
+  // Non-destructive column migrations for existing DBs
+  for (const colSql of [
+    `ALTER TABLE profiles ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE profiles ADD COLUMN login_status TEXT NOT NULL DEFAULT 'unknown'`,
+    `ALTER TABLE profiles ADD COLUMN account_email TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE profiles ADD COLUMN account_password TEXT NOT NULL DEFAULT ''`,
+  ]) {
+    try {
+      db.exec(colSql);
+    } catch {}
+  }
 
   // Reset any stale 'running' statuses on clean boot
   db.prepare(`UPDATE profiles SET status = 'stopped'`).run();
@@ -454,7 +461,16 @@ export function deleteProxy(id: number): boolean {
 
 // --- Profiles CRUD (UNLIMITED) ---
 export function listProfiles(filter?: { groupId?: number | null; search?: string }): Array<
-  ProfileRow & { group_name: string; group_color: string; proxy_label: string; proxy_status: string; cookies_count: number }
+  ProfileRow & {
+    group_name: string;
+    group_color: string;
+    proxy_label: string;
+    proxy_status: string;
+    cookies_count: number;
+    totp_secret: string;
+    login_status: string;
+    account_email: string;
+  }
 > {
   const clauses: string[] = [];
   const params: Array<string | number> = [];
@@ -464,8 +480,8 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
   }
   if (filter?.search && filter.search.trim()) {
     const q = `%${filter.search.trim()}%`;
-    clauses.push(`(p.name LIKE ? OR p.notes LIKE ? OR p.tags LIKE ? OR CAST(p.id AS TEXT) LIKE ?)`);
-    params.push(q, q, q, q);
+    clauses.push(`(p.name LIKE ? OR p.notes LIKE ? OR p.tags LIKE ? OR COALESCE(p.account_email, '') LIKE ? OR CAST(p.id AS TEXT) LIKE ?)`);
+    params.push(q, q, q, q, q);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return getDb()
@@ -473,6 +489,8 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
       `SELECT p.id, p.name, p.group_id, p.proxy_id, p.os, p.notes, p.tags, p.startup_url,
               p.fingerprint_json, '[]' AS cookies_json, p.status, p.last_opened_at, p.created_at,
               COALESCE(p.totp_secret, '') AS totp_secret,
+              COALESCE(p.login_status, 'unknown') AS login_status,
+              COALESCE(p.account_email, '') AS account_email,
               COALESCE(json_array_length(CASE WHEN json_valid(p.cookies_json) THEN p.cookies_json ELSE '[]' END), 0) AS cookies_count,
               COALESCE(g.name, 'Chưa phân nhóm') AS group_name,
               COALESCE(g.color, '#64748b') AS group_color,
@@ -485,7 +503,16 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
        ORDER BY p.id DESC`,
     )
     .all(...params) as Array<
-    ProfileRow & { group_name: string; group_color: string; proxy_label: string; proxy_status: string; cookies_count: number }
+    ProfileRow & {
+      group_name: string;
+      group_color: string;
+      proxy_label: string;
+      proxy_status: string;
+      cookies_count: number;
+      totp_secret: string;
+      login_status: string;
+      account_email: string;
+    }
   >;
 }
 

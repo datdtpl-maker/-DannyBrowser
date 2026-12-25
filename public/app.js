@@ -121,45 +121,91 @@ async function loadProfiles() {
   renderProfiles();
 }
 
+let activeLoginFilter = '';
+
+function updateBulkSelectionBar() {
+  const bar = $('bulkSelectionBar');
+  if (!bar) return;
+  const cnt = state.selectedProfileIds.size;
+  bar.hidden = cnt === 0;
+  if ($('bulkSelectedCount')) $('bulkSelectedCount').textContent = cnt;
+}
+
 function renderProfiles() {
   const tbody = $('profilesTbody');
-  if (state.profiles.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:34px;color:#64748b">Chưa có profile nào — bấm <strong>+ Tạo Profile mới</strong> hoặc <strong>Tạo hàng loạt</strong> để bắt đầu (không giới hạn số lượng).</td></tr>`;
+  const loggedInTotal = state.profiles.filter((p) => p.login_status === 'logged_in').length;
+  const needLoginTotal = state.profiles.filter((p) => p.login_status === 'need_login').length;
+  if ($('kpiLoggedIn')) $('kpiLoggedIn').textContent = loggedInTotal;
+  if ($('kpiNeedLogin')) $('kpiNeedLogin').textContent = needLoginTotal;
+
+  let rows = state.profiles;
+  if (activeLoginFilter === 'logged_in') rows = rows.filter((p) => p.login_status === 'logged_in');
+  else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
+  else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
+
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--muted)">Không có profile nào khớp bộ lọc — bấm <strong>+ Nhập danh sách Mail</strong> hoặc <strong>+ Tạo Profile mới</strong>.</td></tr>`;
+    updateBulkSelectionBar();
     return;
   }
 
-  tbody.innerHTML = state.profiles
+  tbody.innerHTML = rows
     .map((p) => {
       let fp = {};
       try { fp = JSON.parse(p.fingerprint_json || '{}'); } catch {}
       const checked = state.selectedProfileIds.has(p.id) ? 'checked' : '';
       const isRun = p.status === 'running';
-      const gpuShort = String(fp.webglRenderer || '').replace(/ANGLE \(|, Direct3D11.*|\)/g, '').slice(0, 34);
+      const email = p.account_email || ((p.tags || '').match(/[a-zA-Z0-9._%+-]+@gmail\.com/i)?.[0] || '');
+      const loginPill =
+        p.login_status === 'logged_in'
+          ? '<span class="tag-pill st-running">● Đã login</span>'
+          : p.login_status === 'need_login'
+          ? '<span class="tag-pill st-unknown">● Cần login</span>'
+          : '<span class="tag-pill st-stopped">Chưa check</span>';
+      const proxyShort = String(p.proxy_label || 'Direct')
+        .replace(/^HTTP:\/\//i, '')
+        .replace(/^SOCKS5:\/\//i, 'S5://')
+        .replace('xxproxycom.ddns.net', 'xxproxy');
+      const osShort = String(p.os || 'windows').toLowerCase() === 'windows' ? 'Win11' : String(p.os || '').toUpperCase();
+
       return `<tr>
         <td><input type="checkbox" class="prof-chk" data-id="${p.id}" ${checked} /></td>
-        <td class="mono">#${p.id}</td>
         <td>
-          <strong>${esc(p.name)}</strong>
-          ${p.notes ? `<div class="sub-meta">${esc(p.notes)}</div>` : ''}
+          <div class="prof-cell-main">
+            <span class="prof-id-badge">#${p.id}</span>
+            <span class="prof-name">${esc(p.name)}</span>
+            ${isRun ? '<span class="tag-pill st-running">Live</span>' : ''}
+          </div>
+          <div class="acc-meta">
+            <span class="tag-pill" style="background:${esc(p.group_color)}22;color:${esc(p.group_color)}">${esc(p.group_name)}</span>
+          </div>
         </td>
-        <td><span class="tag-pill" style="background:${esc(p.group_color)}18;color:${esc(p.group_color)}">${esc(p.group_name)}</span></td>
         <td>
-          <div><strong>${esc(String(p.os || 'windows').toUpperCase())}</strong> • ${fp.screenWidth || 1920}×${fp.screenHeight || 1080} • ${fp.hardwareConcurrency || 8}C/${fp.deviceMemory || 8}G</div>
-          <div class="sub-meta mono">${esc(gpuShort || 'WebGL Stealth')} • ${esc(fp.timezone || 'Asia/Ho_Chi_Minh')}</div>
+          <div class="acc-email">${email ? esc(email) : '<span style="color:var(--muted)">Chưa gắn Gmail</span>'}</div>
+          <div class="acc-meta">
+            ${loginPill}
+            <button type="button" class="cookie-chip" onclick="window.openCookies(${p.id}, '${esc(p.name)}')" title="Bấm xem / nhập Cookies">${Number(p.cookies_count || 0).toLocaleString('vi-VN')} cookies</button>
+          </div>
         </td>
-        <td class="mono" style="font-size:11.8px">${esc(p.proxy_label)}</td>
-        <td><span class="tag-pill ${isRun ? 'st-running' : 'st-stopped'}">${isRun ? '● Đang chạy' : 'Đã đóng'}</span></td>
         <td>
-          <div class="td-actions">
+          <div class="mono" style="font-size:11.8px;color:var(--text)">${esc(proxyShort)}</div>
+          <div class="sub-meta">${osShort} • Ch${esc(fp.chromeMajor || '141')} • ${fp.screenWidth || 1920}×${fp.screenHeight || 1080}</div>
+        </td>
+        <td>
+          <div class="act-wrap">
             ${
               isRun
                 ? `<button class="btn btn-sm btn-danger" onclick="window.closeProf(${p.id})">Đóng</button>`
                 : `<button class="btn btn-sm btn-success" onclick="window.openProf(${p.id})">Mở</button>`
             }
-            <button class="btn btn-sm btn-secondary" onclick="window.editProf(${p.id})">Sửa</button>
-            <button class="btn btn-sm btn-secondary" onclick="window.openCookies(${p.id}, '${esc(p.name)}')">Cookies (${p.cookies_count || 0})</button>
-            <button class="btn btn-sm btn-ghost" onclick="window.cloneProf(${p.id})">Nhân bản</button>
-            <button class="btn btn-sm btn-danger-outline" onclick="window.delProf(${p.id})">Xóa</button>
+            <button type="button" class="btn-more" onclick="window.toggleRowMenu(event, ${p.id})" title="Thao tác khác">⋯</button>
+            <div class="action-menu" id="rowMenu_${p.id}" hidden>
+              <button onclick="window.editProf(${p.id});window.closeRowMenus()">Sửa thông tin & Vân tay</button>
+              <button onclick="window.openCookies(${p.id}, '${esc(p.name)}');window.closeRowMenus()">Quản lý Cookies (${p.cookies_count || 0})</button>
+              <button onclick="window.checkProfLogin(${p.id});window.closeRowMenus()">Kiểm tra login Gmail</button>
+              <button onclick="window.cloneProf(${p.id});window.closeRowMenus()">Nhân bản Profile</button>
+              <button class="danger" onclick="window.delProf(${p.id});window.closeRowMenus()">Xóa Profile</button>
+            </div>
           </div>
         </td>
       </tr>`;
@@ -171,8 +217,10 @@ function renderProfiles() {
       const id = Number(chk.dataset.id);
       if (chk.checked) state.selectedProfileIds.add(id);
       else state.selectedProfileIds.delete(id);
+      updateBulkSelectionBar();
     });
   });
+  updateBulkSelectionBar();
 }
 
 function renderGroupSelectors() {
@@ -182,8 +230,27 @@ function renderGroupSelectors() {
     state.groups.map((g) => `<option value="${g.id}">${esc(g.name)} (${g.profile_count})</option>`).join('');
   filterSel.value = curFilter;
 
-  $('pmGroup').innerHTML = `<option value="">-- Không chọn nhóm --</option>` +
+  const chips = $('groupFilterChips');
+  if (chips) {
+    const totalAll = state.groups.reduce((s, g) => s + Number(g.profile_count || 0), 0);
+    chips.innerHTML =
+      `<button class="filter-chip ${!curFilter ? 'active' : ''}" onclick="window.selectGroupChip('')">Tất cả (${totalAll || state.profiles.length})</button>` +
+      state.groups
+        .map(
+          (g) =>
+            `<button class="filter-chip ${String(curFilter) === String(g.id) ? 'active' : ''}" onclick="window.selectGroupChip('${g.id}')">${esc(g.name)} (${g.profile_count})</button>`,
+        )
+        .join('');
+  }
+
+  const grpOpts = `<option value="">-- Không chọn nhóm --</option>` +
     state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  $('pmGroup').innerHTML = grpOpts;
+  if ($('bmGroupId')) $('bmGroupId').innerHTML = grpOpts;
+  if ($('bulkMoveGroupSelect')) {
+    $('bulkMoveGroupSelect').innerHTML = `<option value="">Chuyển sang nhóm...</option>` +
+      state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+  }
 
   $('pmProxy').innerHTML = `<option value="">Direct (Mạng trực tiếp)</option>` +
     state.proxies.map((p) => `<option value="${p.id}">[${p.protocol.toUpperCase()}] ${esc(p.name)} (${esc(p.host)}:${p.port})</option>`).join('');
@@ -1191,6 +1258,111 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
     }
   });
 });
+
+// --- Sidebar Collapse + Row Popover Menu + Group/Login Filters + Bulk Mail Import ---
+if ($('btnCollapseSidebar')) {
+  const savedCol = localStorage.getItem('db_sidebar_collapsed') === '1' || window.innerWidth < 1040;
+  if (savedCol) $('appShell').classList.add('sidebar-collapsed');
+  $('btnCollapseSidebar').onclick = () => {
+    const col = $('appShell').classList.toggle('sidebar-collapsed');
+    localStorage.setItem('db_sidebar_collapsed', col ? '1' : '0');
+  };
+}
+
+window.closeRowMenus = () => {
+  document.querySelectorAll('.action-menu').forEach((m) => { m.hidden = true; });
+};
+window.toggleRowMenu = (ev, id) => {
+  ev.stopPropagation();
+  const el = $(`rowMenu_${id}`);
+  if (!el) return;
+  const willOpen = el.hidden;
+  window.closeRowMenus();
+  el.hidden = !willOpen;
+};
+document.addEventListener('click', () => window.closeRowMenus());
+
+window.selectGroupChip = (gid) => {
+  $('profileGroupFilter').value = gid;
+  renderGroupSelectors();
+  loadProfiles();
+};
+
+document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#loginFilterChips .filter-chip').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeLoginFilter = btn.dataset.login || '';
+    renderProfiles();
+  });
+});
+
+window.checkProfLogin = async (id) => {
+  try {
+    toast(`Đang kiểm tra trạng thái đăng nhập Gmail của Profile #${id}...`);
+    const r = await api(`/api/profiles/${id}/check-login`, { method: 'POST', body: '{}' });
+    toast(r.loggedIn ? `Profile #${id}: Đã đăng nhập (${r.email || r.accountLabel})` : `Profile #${id}: Cần đăng nhập lại Gmail`, !r.loggedIn);
+    await loadProfiles();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+if ($('btnBulkClearSel')) {
+  $('btnBulkClearSel').onclick = () => {
+    state.selectedProfileIds.clear();
+    if ($('checkAllProfiles')) $('checkAllProfiles').checked = false;
+    renderProfiles();
+  };
+}
+if ($('btnBulkMoveGroup')) {
+  $('btnBulkMoveGroup').onclick = async () => {
+    const ids = Array.from(state.selectedProfileIds);
+    const gid = $('bulkMoveGroupSelect').value;
+    if (ids.length === 0 || !gid) return toast('Chọn profile và nhóm đích trước nhé', true);
+    await api('/api/profiles/bulk-move-group', {
+      method: 'POST',
+      body: JSON.stringify({ profileIds: ids, groupId: Number(gid) }),
+    });
+    toast(`Đã chuyển ${ids.length} profile sang nhóm mới`);
+    state.selectedProfileIds.clear();
+    await refreshAll();
+  };
+}
+
+if ($('btnOpenBulkMail')) {
+  $('btnOpenBulkMail').onclick = () => {
+    $('bmAccountsText').value = '';
+    $('bmNewGroupName').value = '';
+    $('bulkMailModal').hidden = false;
+  };
+}
+if ($('closeBulkMailModal')) {
+  $('closeBulkMailModal').onclick = $('cancelBulkMailModal').onclick = () => { $('bulkMailModal').hidden = true; };
+}
+if ($('saveBulkMailModal')) {
+  $('saveBulkMailModal').onclick = async () => {
+    try {
+      const txt = $('bmAccountsText').value.trim();
+      if (!txt) return toast('Hãy dán danh sách Gmail trước nhé', true);
+      const r = await api('/api/profiles/bulk-import-accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountsText: txt,
+          groupId: $('bmGroupId').value ? Number($('bmGroupId').value) : null,
+          newGroupName: $('bmNewGroupName').value.trim(),
+          proxyMode: $('bmProxyMode').value,
+          os: $('bmOs').value,
+        }),
+      });
+      $('bulkMailModal').hidden = true;
+      toast(`Đã tạo thành công ${r.count} profile mới (không giới hạn)`);
+      await refreshAll();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
 
 connectSse();
 refreshAll();
