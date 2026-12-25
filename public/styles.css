@@ -302,29 +302,38 @@ body {
 .kpi-note { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 .text-green { color: var(--green); }
 
-/* Slim Operator Metrics Strip */
+/* Slim Operator Metrics Strip — balanced full-width grid */
 .metrics-bar {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
   gap: 8px;
-  flex-wrap: wrap;
   margin-bottom: 12px;
-  padding: 9px 12px;
+  padding: 9px 10px;
 }
 .metric-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  padding: 4px 11px;
-  border-radius: 99px;
+  padding: 6px 12px;
+  border-radius: 11px;
   background: var(--glass-soft);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-soft);
+  white-space: nowrap;
 }
 .metric-chip strong { font-size: 13.5px; color: var(--text); font-weight: 700; }
+.metric-chip.green { border-color: rgba(16, 185, 129, 0.25); }
 .metric-chip.green strong { color: var(--green); }
+.metric-chip.amber { border-color: rgba(245, 158, 11, 0.28); }
 .metric-chip.amber strong { color: var(--amber); }
+.metric-chip.red { border-color: rgba(239, 68, 68, 0.30); }
+.metric-chip.red strong { color: var(--red); }
+.metric-chip.purple { border-color: rgba(139, 92, 246, 0.30); }
+.metric-chip.purple strong { color: #7c3aed; }
+[data-theme="dark"] .metric-chip.purple strong { color: #a78bfa; }
+.metric-chip.blue { border-color: rgba(59, 130, 246, 0.28); }
 .metric-chip.blue strong { color: var(--primary); }
 
 /* Filter & Group Control Strip */
@@ -355,6 +364,19 @@ body {
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.90), rgba(14, 165, 233, 0.85));
   border-color: rgba(255, 255, 255, 0.35);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 14px rgba(37, 99, 235, 0.32);
+  color: #fff;
+}
+.filter-chip.chip-danger:not(.active) { color: var(--red); border-color: rgba(239, 68, 68, 0.28); }
+.filter-chip.chip-danger.active {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.92), rgba(220, 38, 38, 0.90));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 14px rgba(220, 38, 38, 0.30);
+  color: #fff;
+}
+.filter-chip.chip-purple:not(.active) { color: #7c3aed; border-color: rgba(139, 92, 246, 0.30); }
+[data-theme="dark"] .filter-chip.chip-purple:not(.active) { color: #a78bfa; }
+.filter-chip.chip-purple.active {
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.92), rgba(124, 58, 237, 0.90));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 14px rgba(124, 58, 237, 0.30);
   color: #fff;
 }
 .chip-action {
@@ -511,7 +533,7 @@ code {
 .row-actions.between { justify-content: space-between; }
 .td-actions { display: flex; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
 
-.prof-cell-main { display: flex; align-items: center; gap: 7px; }
+.prof-cell-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .prof-id-badge {
   font-family: 'JetBrains Mono', monospace;
   font-size: 10.8px;
@@ -521,8 +543,17 @@ code {
   background: var(--glass-soft);
   border: 1px solid var(--border);
   color: var(--muted);
+  flex-shrink: 0;
 }
-.prof-name { font-weight: 700; font-size: 13.5px; color: var(--text); }
+.prof-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 175px;
+}
 .acc-email { font-weight: 600; font-size: 12.5px; color: var(--text); word-break: break-all; }
 .acc-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
 .cookie-chip {

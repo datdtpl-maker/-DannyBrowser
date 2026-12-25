@@ -91,8 +91,8 @@ async function refreshAll() {
     globalTotalProfiles = Number(ov.counts.profiles || 0);
     $('kpiProfiles').textContent = globalTotalProfiles;
     $('kpiRunning').textContent = ov.counts.running;
-    $('kpiProxies').textContent = ov.counts.proxies;
-    $('kpiProxiesAlive').textContent = `${ov.counts.proxiesAlive} đang sống`;
+    $('kpiProxies').textContent = `${ov.counts.proxiesAlive}/${ov.counts.proxies}`;
+    if ($('kpiProxiesAlive')) $('kpiProxiesAlive').textContent = '';
     $('kpiWorkflows').textContent = ov.counts.workflows;
     $('navCountProfiles').textContent = ov.counts.profiles;
     $('navCountProxies').textContent = ov.counts.proxies;
