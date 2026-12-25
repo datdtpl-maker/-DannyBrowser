@@ -174,7 +174,7 @@ export async function runWorkflowOnProfile(
           login_status: String(profRow.login_status || 'unknown'),
           fingerprint: session.fingerprint,
           getTotp: (secret?: string) => generateTotpCode(secret || String(profRow.totp_secret || '')),
-          markStatus: (st: LoginHealthStatus) => setProfileLoginStatus(profile.id, st),
+          markStatus: (st: LoginHealthStatus, note?: string) => setProfileLoginStatus(profile.id, st, note || ''),
         },
         options?.params || {},
         log,
@@ -193,8 +193,14 @@ export async function runWorkflowOnProfile(
     const errMsg = err?.message || String(err);
     const durationMs = Date.now() - startedAt;
     log(`❌ Lỗi: ${errMsg}`);
-    if (/không tồn tại|bị xóa|vô hiệu hóa|DEAD_ACCOUNT/i.test(errMsg)) {
-      setProfileLoginStatus(profile.id, 'dead_account');
+    if (/Sai mật khẩu/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'dead_account', 'Sai mật khẩu');
+    } else if (/Passkey|challenge\/pk|challenge\/sk/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'dead_account', 'Yêu cầu Passkey');
+    } else if (/mail khôi phục|Email khôi phục|challenge\/ootp|challenge\/kpe/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'dead_account', 'Lỗi mail khôi phục');
+    } else if (/không tồn tại|bị xóa|vô hiệu hóa|DEAD_ACCOUNT/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'dead_account', 'Không tồn tại / Khóa');
     } else if (/Duyệt thiết bị|NEED_DEVICE|challenge\/dp|challenge\/az/i.test(errMsg)) {
       setProfileLoginStatus(profile.id, 'need_device');
     } else if (/Cần SĐT|NEED_PHONE|số điện thoại/i.test(errMsg)) {

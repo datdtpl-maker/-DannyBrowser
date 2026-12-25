@@ -232,6 +232,7 @@ export function getDb(): DatabaseSync {
   for (const colSql of [
     `ALTER TABLE profiles ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN login_status TEXT NOT NULL DEFAULT 'unknown'`,
+    `ALTER TABLE profiles ADD COLUMN login_error_note TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN login_checked_at TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN account_email TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN account_password TEXT NOT NULL DEFAULT ''`,
@@ -441,9 +442,10 @@ if (await emailBox.isVisible({ timeout: 10000 }).catch(() => false)) {
   }
 }
 
-// Wait for Password box (up to 14s through proxy), while watching for real errors/visible CAPTCHA
+// Wait for Password box (up to 14s through proxy), while watching for Passkey-first, real errors & visible CAPTCHA
 const passBox = page.locator('input[type="password"], input[name="Passwd"]').first();
 let passVisible = false;
+let triedPassFallback = false;
 for (let w = 0; w < 14; w++) {
   if (await passBox.isVisible().catch(() => false)) {
     passVisible = true;
@@ -452,6 +454,25 @@ for (let w = 0; w < 14; w++) {
   const curUrl = page.url();
   if (curUrl.includes('/challenge/recaptcha') || (await hasVisibleCaptcha())) {
     throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA (dừng an toàn — Danny mở tay để tick)');
+  }
+  if (curUrl.includes('/challenge/pk') || curUrl.includes('/challenge/sk')) {
+    if (!triedPassFallback) {
+      const tryOther = page.locator('button:has-text("Try another way"), button:has-text("Thử cách khác"), a:has-text("Try another way"), a:has-text("Thử cách khác")').first();
+      if (await tryOther.isVisible({ timeout: 1200 }).catch(() => false)) {
+        triedPassFallback = true;
+        log('Gặp Passkey — thử chuyển sang nhập mật khẩu...');
+        await tryOther.click().catch(() => {});
+        await sleep(2200);
+        const pwdOpt = page.locator('div[role="link"]:has-text("Enter your password"), li:has-text("Enter your password"), div[role="link"]:has-text("Nhập mật khẩu"), li:has-text("Nhập mật khẩu")').first();
+        if (await pwdOpt.isVisible({ timeout: 1800 }).catch(() => false)) {
+          await pwdOpt.click().catch(() => {});
+          await sleep(2200);
+          continue;
+        }
+      }
+    }
+    if (profile.markStatus) profile.markStatus('dead_account', 'Yêu cầu Passkey');
+    throw new Error('Lỗi Passkey: Tài khoản yêu cầu Passkey / Security Key (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
   }
   if (curUrl.includes('/signin/rejected')) {
     throw new Error('Google từ chối trình duyệt/IP (signin/rejected)');
@@ -465,7 +486,7 @@ for (let w = 0; w < 14; w++) {
     bodyTxt.includes('was deleted') ||
     bodyTxt.includes('đã bị xóa')
   ) {
-    if (profile.markStatus) profile.markStatus('dead_account');
+    if (profile.markStatus) profile.markStatus('dead_account', 'Không tồn tại / Khóa');
     throw new Error('Tài khoản không tồn tại hoặc đã bị xóa');
   }
   await sleep(1000);
@@ -499,6 +520,7 @@ for (let step = 0; step < 8; step++) {
     txt.includes('mật khẩu không chính xác') ||
     txt.includes('try again or click forgot password')
   ) {
+    if (profile.markStatus) profile.markStatus('dead_account', 'Sai mật khẩu');
     throw new Error('Sai mật khẩu Google');
   }
   if (
@@ -506,8 +528,21 @@ for (let step = 0; step < 8; step++) {
     txt.includes('tài khoản của bạn đã bị vô hiệu hóa') ||
     curUrl.includes('disabled/explanation')
   ) {
-    if (profile.markStatus) profile.markStatus('dead_account');
+    if (profile.markStatus) profile.markStatus('dead_account', 'Không tồn tại / Khóa');
     throw new Error('Tài khoản đã bị vô hiệu hóa (Disabled)');
+  }
+  if (curUrl.includes('challenge/pk') || curUrl.includes('challenge/sk')) {
+    if (!triedAnotherWay && recoveryEmail) {
+      const tryOtherBtn = page.locator('button:has-text("Try another way"), button:has-text("Thử cách khác"), a:has-text("Try another way"), a:has-text("Thử cách khác")').first();
+      if (await tryOtherBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        triedAnotherWay = true;
+        await tryOtherBtn.click();
+        await sleep(3000);
+        continue;
+      }
+    }
+    if (profile.markStatus) profile.markStatus('dead_account', 'Yêu cầu Passkey');
+    throw new Error('Lỗi Passkey: Tài khoản yêu cầu Passkey / Security Key');
   }
   if (await hasVisibleCaptcha()) {
     throw new Error('Cần xác minh thủ công: Google hiển thị CAPTCHA');
@@ -575,7 +610,14 @@ for (let step = 0; step < 8; step++) {
   // Confirm recovery email input
   const recInput = page.locator('#knowledge-preregistered-email-response, input[name="knowledgePreregisteredEmailResponse"]').first();
   if (await recInput.isVisible({ timeout: 1000 }).catch(() => false)) {
-    if (!recoveryEmail) throw new Error('Google yêu cầu nhập Email khôi phục nhưng profile chưa có');
+    if (!recoveryEmail) {
+      if (profile.markStatus) profile.markStatus('dead_account', 'Lỗi mail khôi phục');
+      throw new Error('Lỗi mail khôi phục: Google yêu cầu Email khôi phục nhưng profile chưa có');
+    }
+    if (txt.includes('wrong') || txt.includes("doesn't match") || txt.includes('không khớp') || txt.includes('try again')) {
+      if (profile.markStatus) profile.markStatus('dead_account', 'Lỗi mail khôi phục');
+      throw new Error('Lỗi mail khôi phục: Email khôi phục không khớp');
+    }
     log('Nhập Email khôi phục: ' + recoveryEmail);
     await recInput.fill(recoveryEmail);
     const rNext = page.locator('button:has-text("Next"), button:has-text("Tiếp theo")').first();
@@ -634,6 +676,10 @@ for (let step = 0; step < 8; step++) {
     if (curUrl.includes('challenge/dp') || curUrl.includes('challenge/az')) {
       if (profile.markStatus) profile.markStatus('need_device');
       throw new Error('Duyệt thiết bị: Google yêu cầu phê duyệt đăng nhập ở thiết bị khác (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
+    }
+    if (curUrl.includes('challenge/ootp')) {
+      if (profile.markStatus) profile.markStatus('dead_account', 'Lỗi mail khôi phục');
+      throw new Error('Lỗi mail khôi phục: Google yêu cầu mã OTP gửi về mail khôi phục');
     }
     throw new Error('Cần xác minh thủ công: Mã xác thực (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
   }
@@ -805,6 +851,7 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
     cookies_count: number;
     totp_secret: string;
     login_status: string;
+    login_error_note: string;
     account_email: string;
   }
 > {
@@ -826,6 +873,7 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
               p.fingerprint_json, '[]' AS cookies_json, p.status, p.last_opened_at, p.created_at,
               COALESCE(p.totp_secret, '') AS totp_secret,
               COALESCE(p.login_status, 'unknown') AS login_status,
+              COALESCE(p.login_error_note, '') AS login_error_note,
               COALESCE(p.login_checked_at, '') AS login_checked_at,
               COALESCE(p.account_email, '') AS account_email,
               COALESCE(json_array_length(CASE WHEN json_valid(p.cookies_json) THEN p.cookies_json ELSE '[]' END), 0) AS cookies_count,
@@ -848,6 +896,7 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
       cookies_count: number;
       totp_secret: string;
       login_status: string;
+      login_error_note: string;
       account_email: string;
     }
   >;

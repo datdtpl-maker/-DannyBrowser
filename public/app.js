@@ -185,6 +185,7 @@ function renderProfiles() {
   if ($('kpiNeedLogin')) $('kpiNeedLogin').textContent = needLoginTotal;
   if ($('kpiNeedPhone')) $('kpiNeedPhone').textContent = needPhoneTotal;
   if ($('kpiNeedDevice')) $('kpiNeedDevice').textContent = needDeviceTotal;
+  if ($('kpiDead')) $('kpiDead').textContent = deadTotal;
   if ($('kpiRunning')) $('kpiRunning').textContent = runningTotal;
 
   // Show exact live counts on every status filter chip so numbers always add up 100%
@@ -194,7 +195,7 @@ function renderProfiles() {
     need_login: `Cần login (${needLoginTotal})`,
     need_phone: `Cần SĐT (${needPhoneTotal})`,
     need_device: `Duyệt thiết bị (${needDeviceTotal})`,
-    dead_account: `Acc chết (${deadTotal})`,
+    dead_account: `Lỗi / Chết (${deadTotal})`,
     running: `Đang mở (${runningTotal})`,
   };
   document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
@@ -226,7 +227,7 @@ function renderProfiles() {
           : p.login_status === 'need_device'
           ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#8b5cf622;color:#7c3aed;border:1px solid #8b5cf666;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu phê duyệt đăng nhập ở thiết bị khác (chạm Có trên điện thoại/trình duyệt cũ)">📱 Duyệt thiết bị${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'dead_account'
-          ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#64748b22;color:#475569;border:1px solid #64748b66;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google báo không tìm thấy tài khoản hoặc đã bị vô hiệu hóa — có thể lọc Acc chết và xóa hàng loạt">✖ Acc chết${ago ? ` • ${ago}` : ''}</button>`
+          ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#64748b22;color:#475569;border:1px solid #64748b66;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Tài khoản lỗi (Sai mật khẩu / Mail khôi phục / Passkey / Không tồn tại) — lọc mục Lỗi / Chết để xóa nhanh">✖ ${esc(p.login_error_note || 'Lỗi / Chết')}${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_login'
           ? `<button type="button" class="tag-pill st-unknown" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Cần login${ago ? ` • ${ago}` : ''}</button>`
           : `<button type="button" class="tag-pill st-stopped" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">Chưa check</button>`;
@@ -1015,6 +1016,7 @@ function connectSse() {
       const target = state.profiles.find((p) => p.id === evt.profileId);
       if (target) {
         target.login_status = evt.status;
+        if (evt.errorNote !== undefined) target.login_error_note = evt.errorNote;
         target.login_checked_at = evt.checkedAt;
         if (evt.email) target.account_email = evt.email;
         renderProfiles();

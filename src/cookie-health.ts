@@ -19,6 +19,7 @@ export type CookieCheckResult = {
   email: string;
   previousStatus: string;
   status: LoginHealthStatus;
+  errorNote?: string;
   hasAuthCookies: boolean;
   latencyMs: number;
   checkedAt: string;
@@ -26,24 +27,26 @@ export type CookieCheckResult = {
   error?: string;
 };
 
-export function setProfileLoginStatus(profileId: number, status: LoginHealthStatus): void {
+export function setProfileLoginStatus(profileId: number, status: LoginHealthStatus, errorNote = ''): void {
   const prof = getProfile(profileId) as any;
   if (!prof) return;
   const checkedAt = new Date().toISOString();
   const previousStatus = String(prof.login_status || 'unknown');
+  const cleanNote = status === 'logged_in' ? '' : String(errorNote || (status === previousStatus ? prof.login_error_note || '' : '')).trim();
   const email =
     String(prof.account_email || '') ||
     String(prof.tags || '').match(/[a-zA-Z0-9._%+-]+@gmail\.com/i)?.[0]?.toLowerCase() ||
     '';
   getDb()
-    .prepare(`UPDATE profiles SET login_status = ?, login_checked_at = ? WHERE id = ?`)
-    .run(status, checkedAt, profileId);
+    .prepare(`UPDATE profiles SET login_status = ?, login_error_note = ?, login_checked_at = ? WHERE id = ?`)
+    .run(status, cleanNote, checkedAt, profileId);
   cookieHealthEvents.emit('profile-checked', {
     profileId,
     profileName: prof.name,
     email,
     previousStatus,
     status,
+    errorNote: cleanNote,
     hasAuthCookies: false,
     latencyMs: 0,
     checkedAt,
@@ -183,13 +186,14 @@ export async function checkProfileCookieLiveHttp(
 
   const justExpired = previousStatus === 'logged_in' && status === 'need_login' && !errorMsg;
 
+  const preservedNote = status === 'logged_in' ? '' : String(prof.login_error_note || '');
   getDb()
     .prepare(
       `UPDATE profiles
-       SET login_status = ?, login_checked_at = ?, account_email = COALESCE(NULLIF(?, ''), account_email)
+       SET login_status = ?, login_error_note = ?, login_checked_at = ?, account_email = COALESCE(NULLIF(?, ''), account_email)
        WHERE id = ?`,
     )
-    .run(status, checkedAt, detectedEmail, profileId);
+    .run(status, preservedNote, checkedAt, detectedEmail, profileId);
 
   const result: CookieCheckResult = {
     profileId,
@@ -197,6 +201,7 @@ export async function checkProfileCookieLiveHttp(
     email: detectedEmail,
     previousStatus,
     status,
+    errorNote: preservedNote,
     hasAuthCookies,
     latencyMs: Date.now() - startedAt,
     checkedAt,

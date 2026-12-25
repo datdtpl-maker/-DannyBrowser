@@ -520,18 +520,25 @@ export async function openProfile(
         p.on('framenavigated', (frame) => {
           if (frame !== p.mainFrame()) return;
           const u = frame.url();
-          // Instant detection when manual login hits Google phone verification OR device approval prompt
+          // Instant detection when manual login hits Google phone verification, device prompt, passkey, or bad account
           if (/accounts\.google\.com\/.*(challenge\/iap|challenge\/ipp|idvreenable|speedbump\/idv)/i.test(u)) {
             setProfileLoginStatus(profile.id, 'need_phone');
           } else if (/accounts\.google\.com\/.*(challenge\/dp|challenge\/az)/i.test(u)) {
             setProfileLoginStatus(profile.id, 'need_device');
+          } else if (/accounts\.google\.com\/.*(challenge\/pk|challenge\/sk)/i.test(u)) {
+            setProfileLoginStatus(profile.id, 'dead_account', 'Yêu cầu Passkey');
+          } else if (/accounts\.google\.com\/.*challenge\/ootp/i.test(u)) {
+            setProfileLoginStatus(profile.id, 'dead_account', 'Lỗi mail khôi phục');
           } else if (/^https:\/\/accounts\.google\.com\//i.test(u)) {
-            // Also check after 1.5s if page renders a mandatory phone input OR "Couldn't find this account"
+            // Also check after 1.5s if page renders wrong password, not-found/disabled, or mandatory phone input
             setTimeout(() => {
               if (!activeSessions.has(profile.id) || p.isClosed()) return;
               void p
                 .evaluate(() => {
                   const txt = (document.body?.innerText || '').toLowerCase();
+                  if (txt.includes('wrong password') || txt.includes('mật khẩu không chính xác')) {
+                    return 'wrong_pass';
+                  }
                   if (
                     txt.includes("couldn't find this account") ||
                     txt.includes("couldn't find your google account") ||
@@ -549,7 +556,8 @@ export async function openProfile(
                   return !hasSkip ? 'need_phone' : '';
                 })
                 .then((detected) => {
-                  if (detected === 'dead_account') setProfileLoginStatus(profile.id, 'dead_account');
+                  if (detected === 'wrong_pass') setProfileLoginStatus(profile.id, 'dead_account', 'Sai mật khẩu');
+                  else if (detected === 'dead_account') setProfileLoginStatus(profile.id, 'dead_account', 'Không tồn tại / Khóa');
                   else if (detected === 'need_phone') setProfileLoginStatus(profile.id, 'need_phone');
                 })
                 .catch(() => {});
