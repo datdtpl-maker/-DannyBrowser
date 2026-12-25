@@ -135,6 +135,8 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
     const name = String(g?.name || '').trim();
     if (!name) continue;
     const key = name.toLowerCase();
+    // Skip Omnilogin's built-in "Default group" (all Omni default profiles map directly into Danny's "Omni" group)
+    if (key === 'default group' || key === 'default' || key === 'mặc định') continue;
     if (!groupIdMap.has(key)) {
       const res = db
         .prepare(`INSERT INTO groups (name, color, description, created_at) VALUES (?, ?, ?, ?)`)
