@@ -88,7 +88,8 @@ async function refreshAll() {
     state.workflows = workflows;
     state.schedules = schedules;
 
-    $('kpiProfiles').textContent = ov.counts.profiles;
+    globalTotalProfiles = Number(ov.counts.profiles || 0);
+    $('kpiProfiles').textContent = globalTotalProfiles;
     $('kpiRunning').textContent = ov.counts.running;
     $('kpiProxies').textContent = ov.counts.proxies;
     $('kpiProxiesAlive').textContent = `${ov.counts.proxiesAlive} đang sống`;
@@ -122,13 +123,34 @@ async function loadProfiles() {
 }
 
 let activeLoginFilter = '';
+let globalTotalProfiles = 0;
+
+function getVisibleProfiles() {
+  let rows = state.profiles;
+  if (activeLoginFilter === 'logged_in') rows = rows.filter((p) => p.login_status === 'logged_in');
+  else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
+  else if (activeLoginFilter === 'need_phone') rows = rows.filter((p) => p.login_status === 'need_phone');
+  else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
+  return rows;
+}
 
 function updateBulkSelectionBar() {
   const bar = $('bulkSelectionBar');
   if (!bar) return;
+  const visibleRows = getVisibleProfiles();
+  const visibleIds = new Set(visibleRows.map((p) => p.id));
+  // Always keep selection strictly scoped to currently visible rows
+  for (const id of Array.from(state.selectedProfileIds)) {
+    if (!visibleIds.has(id)) state.selectedProfileIds.delete(id);
+  }
   const cnt = state.selectedProfileIds.size;
   bar.hidden = cnt === 0;
   if ($('bulkSelectedCount')) $('bulkSelectedCount').textContent = cnt;
+  const chkAll = $('checkAllProfiles');
+  if (chkAll) {
+    chkAll.checked = visibleRows.length > 0 && cnt === visibleRows.length;
+    chkAll.indeterminate = cnt > 0 && cnt < visibleRows.length;
+  }
 }
 
 function formatTimeAgo(iso) {
@@ -142,18 +164,38 @@ function formatTimeAgo(iso) {
 
 function renderProfiles() {
   const tbody = $('profilesTbody');
+  const scopeTotal = state.profiles.length;
   const loggedInTotal = state.profiles.filter((p) => p.login_status === 'logged_in').length;
   const needLoginTotal = state.profiles.filter((p) => p.login_status === 'need_login').length;
   const needPhoneTotal = state.profiles.filter((p) => p.login_status === 'need_phone').length;
+  const runningTotal = state.profiles.filter((p) => p.status === 'running').length;
+  const hasGroupOrSearch = Boolean($('profileGroupFilter')?.value || $('profileSearch')?.value.trim());
+
+  if ($('kpiProfiles')) {
+    $('kpiProfiles').textContent =
+      hasGroupOrSearch && globalTotalProfiles > 0 && scopeTotal !== globalTotalProfiles
+        ? `${scopeTotal} / ${globalTotalProfiles}`
+        : String(scopeTotal || globalTotalProfiles);
+  }
   if ($('kpiLoggedIn')) $('kpiLoggedIn').textContent = loggedInTotal;
   if ($('kpiNeedLogin')) $('kpiNeedLogin').textContent = needLoginTotal;
   if ($('kpiNeedPhone')) $('kpiNeedPhone').textContent = needPhoneTotal;
+  if ($('kpiRunning')) $('kpiRunning').textContent = runningTotal;
 
-  let rows = state.profiles;
-  if (activeLoginFilter === 'logged_in') rows = rows.filter((p) => p.login_status === 'logged_in');
-  else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
-  else if (activeLoginFilter === 'need_phone') rows = rows.filter((p) => p.login_status === 'need_phone');
-  else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
+  // Show exact live counts on every status filter chip so numbers always add up 100%
+  const chipLabels = {
+    '': `Tất cả (${scopeTotal})`,
+    logged_in: `Đã login (${loggedInTotal})`,
+    need_login: `Cần login (${needLoginTotal})`,
+    need_phone: `Cần SĐT (${needPhoneTotal})`,
+    running: `Đang mở (${runningTotal})`,
+  };
+  document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
+    const key = btn.dataset.login || '';
+    if (key in chipLabels) btn.textContent = chipLabels[key];
+  });
+
+  const rows = getVisibleProfiles();
 
   if (rows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--muted)">Không có profile nào khớp bộ lọc — bấm <strong>+ Nhập Mail</strong> hoặc <strong>+ Tạo Profile</strong>.</td></tr>`;
@@ -522,7 +564,7 @@ $('saveCookiesModal').onclick = async () => {
 $('checkAllProfiles').onchange = (e) => {
   const on = e.target.checked;
   state.selectedProfileIds.clear();
-  if (on) state.profiles.forEach((p) => state.selectedProfileIds.add(p.id));
+  if (on) getVisibleProfiles().forEach((p) => state.selectedProfileIds.add(p.id));
   renderProfiles();
 };
 $('profileSearch').oninput = () => loadProfiles();
@@ -1424,12 +1466,17 @@ if ($('btnCheckAllCookiesLive')) {
     btn.disabled = true;
     btn.textContent = 'Đang check live...';
     try {
-      const selIds = Array.from(state.selectedProfileIds);
+      const visibleIds = getVisibleProfiles().map((p) => p.id);
+      const selIds = Array.from(state.selectedProfileIds).filter((id) => visibleIds.includes(id));
+      const targetIds = selIds.length > 0 ? selIds : visibleIds;
+      const scopeLabel = selIds.length > 0 ? `${targetIds.length} profile đã chọn` : `${targetIds.length} profile đang hiển thị`;
       const r = await api('/api/cookies-health/check-all', {
         method: 'POST',
-        body: JSON.stringify({ profileIds: selIds.length > 0 ? selIds : undefined, notifyTelegram: true }),
+        body: JSON.stringify({ profileIds: targetIds.length > 0 ? targetIds : undefined, notifyTelegram: true }),
       });
-      toast(`Check Live xong trong ${(r.elapsedMs / 1000).toFixed(1)}s: ${r.liveCount} sống • ${r.expiredCount} cần login`);
+      const needPhone = typeof r.needPhoneCount === 'number' ? r.needPhoneCount : 0;
+      const needLogin = typeof r.needLoginCount === 'number' ? r.needLoginCount : Math.max(0, (r.expiredCount || 0) - needPhone);
+      toast(`Check Live xong ${scopeLabel} (${(r.elapsedMs / 1000).toFixed(1)}s): ${r.liveCount} Đã login • ${needLogin} Cần login • ${needPhone} Cần SĐT`);
       await loadProfiles();
     } catch (err) {
       toast('Lỗi check live cookie: ' + err.message, true);

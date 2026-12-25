@@ -312,7 +312,8 @@ function countGoogleAuthCookies(cookies: StandardCookie[]): number {
  * currently-open Omnilogin profiles) into DannyBrowser SQLite cookies_json and prepares each
  * copied user-data folder so standard Google Chrome retains all logins cleanly!
  */
-export async function syncAllCookiesFromOmnilogin(): Promise<CookieSyncReport> {
+export async function syncAllCookiesFromOmnilogin(options?: { onlyEmpty?: boolean }): Promise<CookieSyncReport> {
+  const onlyEmpty = options?.onlyEmpty === true;
   const db = getDb();
   const omniFolders = existsSync(OMNI_PROFILES_ROOT) ? readdirSync(OMNI_PROFILES_ROOT) : [];
   const runningCdpMap = await findRunningOmniCdpPorts();
@@ -323,9 +324,18 @@ export async function syncAllCookiesFromOmnilogin(): Promise<CookieSyncReport> {
   const details: CookieSyncReport['details'] = [];
 
   for (const p of profiles) {
+    // NEVER overwrite a profile that is already LIVE logged_in in DannyBrowser, or non-empty when onlyEmpty=true!
+    if (p.login_status === 'logged_in' || (onlyEmpty && (p.cookies_count || 0) > 0)) {
+      details.push({ id: p.id, name: p.name, cookies: p.cookies_count || 0, googleAuth: 0, source: 'preserved-live' });
+      continue;
+    }
     const dannyDir = join(PROFILES_DATA_DIR, `profile_${p.id}`, 'user-data');
     const omniSrcFolder = findOmniProfileFolder(p.name, omniFolders);
     const omniFolderBasename = omniSrcFolder ? omniSrcFolder.split(/[\\/]/).pop()?.toLowerCase() || '' : '';
+    if (!omniSrcFolder) {
+      details.push({ id: p.id, name: p.name, cookies: p.cookies_count || 0, googleAuth: 0, source: 'non-omni' });
+      continue;
+    }
 
     let cookies: StandardCookie[] = [];
     let source = 'none';

@@ -221,6 +221,8 @@ export async function checkAllProfilesLiveHttp(options?: {
   total: number;
   liveCount: number;
   expiredCount: number;
+  needLoginCount: number;
+  needPhoneCount: number;
   justExpired: CookieCheckResult[];
   elapsedMs: number;
   results: CookieCheckResult[];
@@ -231,6 +233,8 @@ export async function checkAllProfilesLiveHttp(options?: {
       total: batchState.total,
       liveCount: batchState.liveCount,
       expiredCount: batchState.expiredCount,
+      needLoginCount: batchState.expiredCount,
+      needPhoneCount: 0,
       justExpired: [],
       elapsedMs: 0,
       results: [],
@@ -291,15 +295,17 @@ export async function checkAllProfilesLiveHttp(options?: {
       );
     }
 
-    return {
-      ok: true,
-      total: ids.length,
-      liveCount: batchState.liveCount,
-      expiredCount: batchState.expiredCount,
-      justExpired,
-      elapsedMs: Date.now() - startedAt,
-      results: results.sort((a, b) => a.profileId - b.profileId),
-    };
+  return {
+    ok: true,
+    total: ids.length,
+    liveCount: batchState.liveCount,
+    expiredCount: batchState.expiredCount,
+    needLoginCount: results.filter((r) => r.status === 'need_login').length,
+    needPhoneCount: results.filter((r) => r.status === 'need_phone').length,
+    justExpired,
+    elapsedMs: Date.now() - startedAt,
+    results: results.sort((a, b) => a.profileId - b.profileId),
+  };
   } finally {
     batchState.running = false;
     cookieHealthEvents.emit('batch-progress', getCookieHealthStatus());

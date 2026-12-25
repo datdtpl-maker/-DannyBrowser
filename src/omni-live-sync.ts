@@ -68,14 +68,13 @@ export async function runOmniIncrementalSync(options?: { forceCookies?: boolean 
       const rep = await migrateAllFromOmnilogin({ copyUserData: false });
       let cookieNote = '';
       if (options?.forceCookies) {
-        const ck = await syncAllCookiesFromOmnilogin();
+        const ck = await syncAllCookiesFromOmnilogin({ onlyEmpty: false });
         cookieNote = ` • ${ck.syncedProfiles} profile cập nhật cookies (${ck.totalCookiesImported})`;
       } else {
-        // Only fill cookies for profiles that currently have 0 cookies
-        const emptyProfs = listProfiles().filter((p) => (p.cookies_count || 0) === 0);
-        if (emptyProfs.length > 0) {
-          const ck = await syncAllCookiesFromOmnilogin();
-          cookieNote = ` • đã bổ sung cookies cho ${emptyProfs.length} profile mới (${ck.totalCookiesImported})`;
+        // ONLY fill cookies for Omni profiles that currently have 0 cookies (never overwrite logged-in DannyBrowser profiles!)
+        const ck = await syncAllCookiesFromOmnilogin({ onlyEmpty: true });
+        if (ck.syncedProfiles > 0) {
+          cookieNote = ` • đã bổ sung cookies cho ${ck.syncedProfiles} profile Omni mới (${ck.totalCookiesImported})`;
         }
       }
       const summary = `Omni API online: ${rep.profilesImported} profiles, ${rep.proxiesImported} proxy mới, ${rep.groupsImported} nhóm mới${cookieNote}`;
