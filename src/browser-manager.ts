@@ -424,6 +424,7 @@ export async function openProfile(
     windowMode?: 'tile' | 'normal' | 'hidden';
     skipStartupUrl?: boolean;
     networkOverride?: NetworkOverride;
+    useSystemChrome?: boolean;
   },
 ): Promise<ActiveBrowserSession> {
   const existing = activeSessions.get(profileId);
@@ -439,10 +440,19 @@ export async function openProfile(
     if (!profile) throw new Error(`Không tìm thấy Profile ID ${profileId}`);
 
     const bundledAntiDetect = join(APP_ROOT, 'browser', 'chromium-141', 'Chrome-bin', 'chrome.exe');
+    const systemChromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ];
+    const systemChromePath = systemChromeCandidates.find((p) => p && existsSync(p)) || '';
     const defaultBrowserPath = existsSync(bundledAntiDetect)
       ? bundledAntiDetect
-      : 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-    const chromePath = getSetting('chrome_path', defaultBrowserPath);
+      : systemChromePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    const chromePath =
+      options?.useSystemChrome && systemChromePath
+        ? systemChromePath
+        : getSetting('chrome_path', defaultBrowserPath);
     if (!existsSync(chromePath)) {
       throw new Error(`Không tìm thấy trình duyệt tại "${chromePath}". Hãy cập nhật đường dẫn trình duyệt trong Cài đặt.`);
     }
@@ -526,8 +536,8 @@ export async function openProfile(
             '--headless=new',
             '--disable-site-isolation-trials',
             '--process-per-site',
-            '--renderer-process-limit=1',
-            '--js-flags=--max-old-space-size=160',
+            '--renderer-process-limit=2',
+            '--js-flags=--max-old-space-size=384',
             '--disk-cache-size=20971520',
             '--media-cache-size=10485760',
             '--disable-dev-shm-usage',

@@ -4221,14 +4221,14 @@ async function performFacebookReferral(config) {
   return { onTargetSite, clickedUrl };
 }
 
-async function performDirectBrandTraffic(config) {
+async function performDirectBrandTraffic(config, forcePureDirect = false) {
   const siteLabel = config.siteKey || 'target';
   console.log(`[traffic-blend][${siteLabel}] Executing Direct / Brand Traffic for ${config.targetDomain}...`);
   reportStep('direct_brand_start', config.targetDomain);
   let onTargetSite = false;
   let clickedUrl = config.targetBaseUrl;
 
-  const isPureDirect = Math.random() < 0.50;
+  const isPureDirect = forcePureDirect || Math.random() < 0.50;
   if (isPureDirect) {
     console.log(`[traffic-blend][${siteLabel}] Direct navigation: typing ${config.targetBaseUrl} in address bar...`);
     reportStep('direct_brand_goto', config.targetBaseUrl);
@@ -4281,10 +4281,14 @@ async function pumpSiteTraffic(siteType, siteConfig) {
   reportStep(`${prefix}_start`, siteName);
 
   // Traffic Channel Blending (Unified Commercial Search Focus on BOTH sites):
-  // Derma: 82% Google Organic, 18% Direct (45% Flagship/High-AOV Product)
-  // Pharma: 82% Google Organic, 18% Direct (45% High-AOV Product, 30% Blog -> High-AOV Product Funnel)
+  // Supports per-profile organicChance (e.g. 0.82 for Live Google accounts, 0.40 for fresh/blank profiles) and forcePureDirect
+  const organicChance = typeof siteConfig.organicChance === 'number' ? siteConfig.organicChance : 0.82;
   const channelRoll = Math.random();
-  const trafficChannel = channelRoll < 0.82 ? 'google_organic' : 'direct_brand';
+  const trafficChannel = siteConfig.forcePureDirect
+    ? 'direct_brand'
+    : channelRoll < organicChance
+    ? 'google_organic'
+    : 'direct_brand';
 
   console.log(`[traffic-blend][${prefix}] Selected Traffic Channel: ${trafficChannel.toUpperCase()} (Roll: ${channelRoll.toFixed(2)})`);
 
@@ -4329,9 +4333,12 @@ async function pumpSiteTraffic(siteType, siteConfig) {
         console.log('[derma-direct-product] Direct buyer session landing on Flagship/High-AOV product:', picked.url);
       }
     }
-    const directRes = await performDirectBrandTraffic(directCfg);
+    const directRes = await performDirectBrandTraffic(directCfg, Boolean(siteConfig.forcePureDirect));
     onTargetSite = directRes.onTargetSite;
     targetStartUrl = cleanUrl(directRes.clickedUrl);
+    if (siteConfig.forcePureDirect) {
+      searchSource = 'direct_after_captcha_skip';
+    }
   } else {
     // Google Organic Search
     const kwObj = isPharma ? await getPharmaKeyword(siteConfig) : await getKeyword(siteConfig);
@@ -4612,6 +4619,8 @@ async function main() {
     siteQaMinSeconds: Number(param('siteQaMinSeconds') || DEFAULTS.siteQaMinSeconds),
     siteQaMaxSeconds: Number(param('siteQaMaxSeconds') || DEFAULTS.siteQaMaxSeconds),
     exportPath: String(param('exportPath') || DEFAULTS.exportPath),
+    organicChance: param('organicChance') !== undefined ? Number(param('organicChance')) : 0.82,
+    directFallbackOnCaptcha: Boolean(param('directFallbackOnCaptcha') || false),
   };
 
   // Phase 1: Đọc báo Warmup khởi động profile (isolated - lỗi đọc báo không bao giờ được làm hỏng Derma/Pharma)
@@ -4662,14 +4671,42 @@ async function main() {
 
   let dermaResult = null;
   let pharmaResult = null;
+  let captchaFallbackTriggered = false;
 
-  // Phase 2 isolated + 1 automatic retry per site so transient browser/network glitches never abort the other site
+  // Phase 2 isolated: on Google CAPTCHA, NEVER solve/bypass CAPTCHA.
+  // - If directFallbackOnCaptcha is false (Attempt 1), fail fast so outer controller immediately switches profile to System Chrome + Home Network.
+  // - If directFallbackOnCaptcha is true (System Chrome + Home Network), immediately switch away from Google to Pure-Direct visit on Derma/Pharma so session completes cleanly!
   const runSiteWithRetry = async (siteKey, siteCfg) => {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        return await pumpSiteTraffic(siteKey, siteCfg);
+        const effectiveCfg = captchaFallbackTriggered ? { ...siteCfg, forcePureDirect: true } : siteCfg;
+        return await pumpSiteTraffic(siteKey, effectiveCfg);
       } catch (siteErr) {
-        console.warn(`[dual-pump][${siteKey}] Attempt ${attempt}/2 failed: ${siteErr?.message || siteErr}`);
+        const errMsg = siteErr?.message || String(siteErr);
+        console.warn(`[dual-pump][${siteKey}] Attempt ${attempt}/2 failed: ${errMsg}`);
+        if (/GOOGLE_CAPTCHA_DETECTED/i.test(errMsg)) {
+          if (config.directFallbackOnCaptcha) {
+            captchaFallbackTriggered = true;
+            console.log(`[dual-pump][${siteKey}] Google CAPTCHA encountered -> skipping Google Search (no bypass) & switching directly to ${siteCfg.targetDomain}`);
+            try {
+              return await pumpSiteTraffic(siteKey, { ...siteCfg, forcePureDirect: true });
+            } catch (directErr) {
+              return {
+                siteKey,
+                siteName: siteCfg.siteName,
+                targetDomain: siteCfg.targetDomain,
+                error: directErr?.message || String(directErr),
+              };
+            }
+          }
+          // Attempt 1: fail fast without hammering Google again on the same IP
+          return {
+            siteKey,
+            siteName: siteCfg.siteName,
+            targetDomain: siteCfg.targetDomain,
+            error: errMsg,
+          };
+        }
         if (attempt === 1) {
           await wait(3000 + Math.floor(Math.random() * 2000));
         } else {
@@ -4677,7 +4714,7 @@ async function main() {
             siteKey,
             siteName: siteCfg.siteName,
             targetDomain: siteCfg.targetDomain,
-            error: siteErr?.message || String(siteErr),
+            error: errMsg,
           };
         }
       }
@@ -4694,21 +4731,33 @@ async function main() {
     } else {
       pharmaResult = await runSiteWithRetry('pharma', pharmaConfig);
     }
+
+    // Fail-fast on Attempt 1 if first site hit Google CAPTCHA so outer controller escalates to System Chrome + Home Network right away
+    if (!config.directFallbackOnCaptcha) {
+      const justRan = siteKey === 'derma' ? dermaResult : pharmaResult;
+      if (justRan?.error && /GOOGLE_CAPTCHA_DETECTED/i.test(justRan.error)) {
+        throw new Error(justRan.error);
+      }
+    }
   }
 
-  // If BOTH sites failed completely, throw so outer bot worker can close browser, rotate proxy & retry profile cleanly
+  // If BOTH sites failed completely, throw so outer bot worker can close browser & escalate cleanly
   if (dermaResult?.error && pharmaResult?.error) {
     throw new Error(`Both sites failed — Derma: ${dermaResult.error} | Pharma: ${pharmaResult.error}`);
   }
 
-  // Phase 3: Google NavBoost Session Termination (isolated - never discard completed Derma/Pharma run)
+  // Phase 3: Google NavBoost Session Termination (skip cleanly if Google CAPTCHA occurred on this session)
   let navboostFulfillment = null;
-  try {
-    await waitRandomSeconds('[phase] before navboost fulfillment', 8, 15);
-    navboostFulfillment = await performSearchIntentFulfillment(config);
-  } catch (navErr) {
-    console.warn('[phase3-navboost] Warning (ignored so session completes cleanly):', navErr?.message || String(navErr));
-    navboostFulfillment = { executed: false, error: navErr?.message || String(navErr) };
+  if (!captchaFallbackTriggered) {
+    try {
+      await waitRandomSeconds('[phase] before navboost fulfillment', 8, 15);
+      navboostFulfillment = await performSearchIntentFulfillment(config);
+    } catch (navErr) {
+      console.warn('[phase3-navboost] Warning (ignored so session completes cleanly):', navErr?.message || String(navErr));
+      navboostFulfillment = { executed: false, error: navErr?.message || String(navErr) };
+    }
+  } else {
+    navboostFulfillment = { executed: false, skippedReason: 'direct_after_captcha_skip' };
   }
 
   const output = {

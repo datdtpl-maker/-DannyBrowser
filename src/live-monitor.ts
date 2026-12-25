@@ -87,8 +87,8 @@ function readRecentTrafficStats(): {
     for (const [pid, info] of seen.entries()) {
       try {
         const j = JSON.parse(readFileSync(info.path, 'utf8'));
-        const dp = Number(j?.derma?.pagesVisited || j?.derma?.pages || 0);
-        const pp = Number(j?.pharma?.pagesVisited || j?.pharma?.pages || 0);
+        const dp = Number(j?.derma?.siteAudit?.visitedPages?.length || j?.derma?.pagesVisited || j?.derma?.pages || 0);
+        const pp = Number(j?.pharma?.siteAudit?.visitedPages?.length || j?.pharma?.pagesVisited || j?.pharma?.pages || 0);
         const dr = Number(j?.derma?.googleRank || 0);
         const pr = Number(j?.pharma?.googleRank || 0);
         dermaPages += dp;

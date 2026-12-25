@@ -67,6 +67,7 @@ export async function runCodexScriptOnDannyProfile(input: {
   params?: Record<string, unknown>;
   closeAfter?: boolean;
   networkOverride?: NetworkOverride;
+  useSystemChrome?: boolean;
   onLog?: (msg: string) => void;
 }): Promise<CodexScriptRunResult> {
   const startedAt = Date.now();
@@ -92,6 +93,7 @@ export async function runCodexScriptOnDannyProfile(input: {
     windowMode: input.windowMode || 'hidden',
     skipStartupUrl: true,
     networkOverride: input.networkOverride,
+    useSystemChrome: input.useSystemChrome,
   });
 
   const hardTimeoutMs = 32 * 60 * 1000;
