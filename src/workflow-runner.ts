@@ -11,7 +11,7 @@ import {
   updateSchedule,
   type WorkflowRow,
 } from './db.js';
-import { closeProfile, openProfile } from './browser-manager.js';
+import { closeProfile, listRunningSessions, openProfile } from './browser-manager.js';
 import { setProfileLoginStatus, type LoginHealthStatus } from './cookie-health.js';
 import { generateTotpCode } from './totp.js';
 
@@ -183,6 +183,12 @@ export async function runWorkflowOnProfile(
     }
 
     const durationMs = Date.now() - startedAt;
+    const resObj = result && typeof result === 'object' ? (result as Record<string, unknown>) : null;
+    if (resObj && resObj.keepOpen === true) {
+      log(`⏸️ Giữ nguyên cửa sổ Chrome đang mở để Danny tự xử lý tay (${String(resObj.reason || 'CAPTCHA')})`);
+      finishWorkflowRun(runRow.id, 'stopped', logs.join('\n'), result, durationMs);
+      return { ok: false, runId: runRow.id, result, error: String(resObj.reason || 'Giữ cửa sổ chờ thao tác tay'), logs };
+    }
     log(`✅ Hoàn tất thành công trong ${(durationMs / 1000).toFixed(1)}s`);
     finishWorkflowRun(runRow.id, 'success', logs.join('\n'), result, durationMs);
     if (options?.closeAfter !== false) {
@@ -241,15 +247,26 @@ export async function runWorkflowBatch(input: {
   emitLog('system', 0, `🚀 Khởi chạy Workflow "${wf.name}" trên ${ids.length} profile (${concurrency} luồng song song)`);
 
   let cursor = 0;
+  let handoffOpened = 0;
   const worker = async (wIdx: number) => {
     if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 1200));
     while (!currentBatch.abortRequested && cursor < ids.length) {
+      // Prevent RAM overflow if 4+ manual CAPTCHA handoff windows are already open waiting for the user
+      if (handoffOpened >= 4 && listRunningSessions().length >= 4) {
+        currentBatch.abortRequested = true;
+        emitLog('system', 0, '⏸️ Đã giữ mở 4 cửa sổ chờ Danny tự tick CAPTCHA tay — xử lý xong hãy bấm Auto Login tiếp!');
+        break;
+      }
       const pid = ids[cursor++];
       const res = await runWorkflowOnProfile(wf.id, pid, {
         params: input.params,
         closeAfter: input.closeAfter ?? true,
         windowMode: input.windowMode,
       });
+      const resObj = res.result && typeof res.result === 'object' ? (res.result as Record<string, unknown>) : null;
+      if (resObj && resObj.keepOpen === true) {
+        handoffOpened++;
+      }
       currentBatch.completed++;
       if (res.ok) currentBatch.succeeded++;
       else currentBatch.failed++;

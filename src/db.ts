@@ -453,7 +453,8 @@ for (let w = 0; w < 14; w++) {
   }
   const curUrl = page.url();
   if (curUrl.includes('/challenge/recaptcha') || (await hasVisibleCaptcha())) {
-    throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA (dừng an toàn — Danny mở tay để tick)');
+    log('⏸️ Gặp CAPTCHA — giữ nguyên cửa sổ Chrome để Danny tự tick tay (đã điền sẵn email; sau khi login app tự lưu cookies sau 5s)');
+    return { ok: false, keepOpen: true, captchaHandOff: true, email, reason: 'Gặp CAPTCHA — giữ nguyên cửa sổ để Danny tự tick tay' };
   }
   if (curUrl.includes('/challenge/pk') || curUrl.includes('/challenge/sk')) {
     if (!triedPassFallback) {
@@ -544,8 +545,9 @@ for (let step = 0; step < 8; step++) {
     if (profile.markStatus) profile.markStatus('dead_account', 'Yêu cầu Passkey');
     throw new Error('Lỗi Passkey: Tài khoản yêu cầu Passkey / Security Key');
   }
-  if (await hasVisibleCaptcha()) {
-    throw new Error('Cần xác minh thủ công: Google hiển thị CAPTCHA');
+  if (curUrl.includes('/challenge/recaptcha') || (await hasVisibleCaptcha())) {
+    log('⏸️ Gặp CAPTCHA sau bước mật khẩu — giữ nguyên cửa sổ Chrome để Danny tự tick tay');
+    return { ok: false, keepOpen: true, captchaHandOff: true, email, reason: 'Gặp CAPTCHA — giữ nguyên cửa sổ để Danny tự tick tay' };
   }
   if (/^https:\\/\\/(myaccount\\.google\\.com|www\\.google\\.com|mail\\.google\\.com)/i.test(curUrl)) {
     log('Đã vào trang chính Google: ' + curUrl.slice(0, 65));
