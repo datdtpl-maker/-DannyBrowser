@@ -392,6 +392,23 @@ export function createGroup(name: string, color = '#2563eb', description = ''): 
   return getDb().prepare(`SELECT * FROM groups WHERE id = ?`).get(Number(res.lastInsertRowid)) as GroupRow;
 }
 
+export function updateGroup(
+  id: number,
+  patch: { name?: string; color?: string; description?: string },
+): GroupRow | null {
+  const existing = getDb().prepare(`SELECT * FROM groups WHERE id = ?`).get(id) as GroupRow | undefined;
+  if (!existing) return null;
+  getDb()
+    .prepare(`UPDATE groups SET name = ?, color = ?, description = ? WHERE id = ?`)
+    .run(
+      patch.name?.trim() || existing.name,
+      patch.color?.trim() || existing.color,
+      patch.description !== undefined ? patch.description.trim() : existing.description,
+      id,
+    );
+  return getDb().prepare(`SELECT * FROM groups WHERE id = ?`).get(id) as GroupRow;
+}
+
 export function deleteGroup(id: number): boolean {
   const res = getDb().prepare(`DELETE FROM groups WHERE id = ?`).run(id);
   return Number(res.changes) > 0;

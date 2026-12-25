@@ -27,6 +27,7 @@ import {
   listWorkflowRuns,
   listWorkflows,
   setSetting,
+  updateGroup,
   updateProfile,
   updateProxyHealth,
   updateSchedule,
@@ -165,7 +166,12 @@ function serveStatic(pathname: string, res: ServerResponse): boolean {
   const filePath = join(PUBLIC_DIR, rel);
   if (!existsSync(filePath)) return false;
   const ext = extname(filePath).toLowerCase();
-  res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    Pragma: 'no-cache',
+    Expires: '0',
+  });
   res.end(readFileSync(filePath));
   return true;
 }
@@ -277,6 +283,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return sendJson(res, 201, createGroup(b.name, b.color || '#2563eb', b.description || ''));
   }
   const grpMatch = path.match(/^\/api\/groups\/(\d+)$/);
+  if (grpMatch && (method === 'PUT' || method === 'PATCH')) {
+    const b = await readJson<{ name?: string; color?: string; description?: string }>();
+    const updated = updateGroup(Number(grpMatch[1]), b);
+    return updated ? sendJson(res, 200, updated) : sendJson(res, 404, { error: 'Không tìm thấy nhóm' });
+  }
   if (grpMatch && method === 'DELETE') {
     return sendJson(res, 200, { deleted: deleteGroup(Number(grpMatch[1])) });
   }

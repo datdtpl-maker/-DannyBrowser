@@ -233,6 +233,7 @@ function renderGroupSelectors() {
   const chips = $('groupFilterChips');
   if (chips) {
     const totalAll = state.groups.reduce((s, g) => s + Number(g.profile_count || 0), 0);
+    const activeGrp = state.groups.find((g) => String(g.id) === String(curFilter));
     chips.innerHTML =
       `<button class="filter-chip ${!curFilter ? 'active' : ''}" onclick="window.selectGroupChip('')">Tất cả (${totalAll || state.profiles.length})</button>` +
       state.groups
@@ -240,7 +241,12 @@ function renderGroupSelectors() {
           (g) =>
             `<button class="filter-chip ${String(curFilter) === String(g.id) ? 'active' : ''}" onclick="window.selectGroupChip('${g.id}')">${esc(g.name)} (${g.profile_count})</button>`,
         )
-        .join('');
+        .join('') +
+      `<button class="chip-action" onclick="window.openGroupModal(null)" title="Tạo nhóm mới">+ Thêm nhóm</button>` +
+      (activeGrp
+        ? `<button class="chip-action" onclick="window.openGroupModal(${activeGrp.id})" title="Sửa tên/màu nhóm đang chọn">Sửa nhóm</button>` +
+          `<button class="chip-action danger" onclick="window.delGroupConfirm(${activeGrp.id}, '${esc(activeGrp.name)}')" title="Xóa nhóm đang chọn">Xóa nhóm</button>`
+        : '');
   }
 
   const grpOpts = `<option value="">-- Không chọn nhóm --</option>` +
@@ -261,13 +267,14 @@ function renderGroups() {
     .map(
       (g) => `<div class="group-card">
         <div class="row-actions between">
-          <span class="tag-pill" style="background:${esc(g.color)}18;color:${esc(g.color)}">${esc(g.name)}</span>
+          <span class="tag-pill" style="background:${esc(g.color)}24;color:${esc(g.color)};border-color:${esc(g.color)}44">${esc(g.name)}</span>
           <strong class="mono">${g.profile_count} profile</strong>
         </div>
         <div class="hint">${esc(g.description || 'Chưa có mô tả')}</div>
         <div class="row-actions" style="margin-top:4px">
           <button class="btn btn-sm btn-secondary" onclick="window.filterByGroup(${g.id})">Xem Profile</button>
-          <button class="btn btn-sm btn-danger-outline" onclick="window.delGroup(${g.id})">Xóa nhóm</button>
+          <button class="btn btn-sm btn-secondary" onclick="window.openGroupModal(${g.id})">Sửa nhóm</button>
+          <button class="btn btn-sm btn-danger-outline" onclick="window.delGroupConfirm(${g.id}, '${esc(g.name)}')">Xóa nhóm</button>
         </div>
       </div>`,
     )
@@ -1363,6 +1370,51 @@ if ($('saveBulkMailModal')) {
     }
   };
 }
+
+window.openGroupModal = (id) => {
+  const g = id ? state.groups.find((x) => x.id === id) : null;
+  $('groupModalTitle').textContent = g ? `Sửa nhóm "${g.name}"` : 'Tạo nhóm Profile mới';
+  $('gmId').value = g ? String(g.id) : '';
+  $('gmName').value = g ? g.name : '';
+  $('gmColor').value = g ? (g.color || '#2563eb') : '#2563eb';
+  $('gmDesc').value = g ? (g.description || '') : '';
+  $('groupModal').hidden = false;
+  setTimeout(() => $('gmName').focus(), 40);
+};
+if ($('closeGroupModal')) {
+  $('closeGroupModal').onclick = $('cancelGroupModal').onclick = () => { $('groupModal').hidden = true; };
+}
+if ($('saveGroupModal')) {
+  $('saveGroupModal').onclick = async () => {
+    try {
+      const id = $('gmId').value;
+      const payload = {
+        name: $('gmName').value.trim(),
+        color: $('gmColor').value || '#2563eb',
+        description: $('gmDesc').value.trim(),
+      };
+      if (!payload.name) return toast('Hãy nhập tên nhóm', true);
+      if (id) {
+        await api(`/api/groups/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        toast(`Đã cập nhật nhóm "${payload.name}"`);
+      } else {
+        await api('/api/groups', { method: 'POST', body: JSON.stringify(payload) });
+        toast(`Đã tạo nhóm "${payload.name}"`);
+      }
+      $('groupModal').hidden = true;
+      await refreshAll();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+window.delGroupConfirm = async (id, name) => {
+  if (!confirm(`Xóa nhóm "${name}"? (Các profile trong nhóm sẽ không bị xóa, chỉ chuyển về chưa phân nhóm)`)) return;
+  await api(`/api/groups/${id}`, { method: 'DELETE' });
+  if ($('profileGroupFilter').value === String(id)) $('profileGroupFilter').value = '';
+  toast(`Đã xóa nhóm "${name}"`);
+  await refreshAll();
+};
 
 connectSse();
 refreshAll();
