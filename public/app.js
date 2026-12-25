@@ -1,0 +1,1200 @@
+// Browser JS — DannyBrowser Studio Frontend Controller
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  profiles: [],
+  groups: [],
+  proxies: [],
+  workflows: [],
+  schedules: [],
+  runs: [],
+  selectedProfileIds: new Set(),
+  activeWorkflowId: null,
+  previewFp: null,
+  batchCreateMode: false,
+};
+
+function toast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.background = isErr ? '#dc2626' : '#0f172a';
+  el.hidden = false;
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// --- Navigation ---
+const TAB_TITLES = {
+  profiles: ['Quản lý Profile', 'Không giới hạn số lượng profile • Vân tay độc lập • Proxy tunnel không popup'],
+  monitor: ['Live Monitor & SEO', 'Theo dõi màn hình trực tiếp các trình duyệt đang chạy và thống kê lưu lượng Derma / Pharma'],
+  proxies: ['Quản lý Proxy', 'Hỗ trợ HTTP / HTTPS / SOCKS5 có xác thực tự động, kiểm tra IP sống/chết & xoay IP'],
+  groups: ['Nhóm Profile', 'Phân loại dự án, tài khoản và luồng công việc khoa học'],
+  extensions: ['Quản lý Extensions', 'Nạp tiện ích mở rộng (manifest.json) toàn cục hoặc gắn riêng theo từng Profile'],
+  totp: ['Kho Bảo Mật 2FA / TOTP', 'Sinh mã xác thực 6 số realtime chuẩn RFC 6238 cho tài khoản Google / Facebook / Shopee'],
+  kernels: ['Nhân Trình Duyệt & Omni Live-Link', 'Cập nhật nhân Anti-Detect Chromium, đồng bộ vân tay toàn hệ thống và nhận cập nhật tự động từ Omnilogin'],
+  workflows: ['AI Workflow Studio', 'Tạo kịch bản bằng DeepSeek AI, viết mã Playwright hoặc Visual Steps & chạy đa luồng'],
+  schedules: ['Lập lịch tự động', 'Tự động kích hoạt kịch bản theo chu kỳ định sẵn'],
+  telegram: ['Telegram Bot (1:1)', 'Chạy toàn bộ logic Bơm Traffic Derma/Pharma & Đánh giá AI qua Telegram ngay trên DannyBrowser'],
+  mcp: ['AI Coding & MCP Server', 'Kết nối trực tiếp Antigravity / Claude / Cursor để AI điều khiển trình duyệt'],
+  settings: ['Cài đặt hệ thống', 'Đường dẫn nhân Chromium, chế độ hiển thị cửa sổ và API Key DeepSeek'],
+};
+
+document.querySelectorAll('.nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+    const [t, sub] = TAB_TITLES[tab] || ['DannyBrowser', ''];
+    $('pageTitle').textContent = t;
+    $('pageSubtitle').textContent = sub;
+    if (tab === 'mcp') loadMcpInfo();
+    if (tab === 'settings') loadSettings();
+    if (tab === 'workflows') loadRuns();
+    if (tab === 'telegram') loadTelegramStatus();
+  });
+});
+
+// --- Overview & Refresh ---
+async function refreshAll() {
+  try {
+    const [ov, groups, proxies, workflows, schedules] = await Promise.all([
+      api('/api/overview'),
+      api('/api/groups'),
+      api('/api/proxies'),
+      api('/api/workflows'),
+      api('/api/schedules'),
+    ]);
+    state.groups = groups;
+    state.proxies = proxies;
+    state.workflows = workflows;
+    state.schedules = schedules;
+
+    $('kpiProfiles').textContent = ov.counts.profiles;
+    $('kpiRunning').textContent = ov.counts.running;
+    $('kpiProxies').textContent = ov.counts.proxies;
+    $('kpiProxiesAlive').textContent = `${ov.counts.proxiesAlive} đang sống`;
+    $('kpiWorkflows').textContent = ov.counts.workflows;
+    $('navCountProfiles').textContent = ov.counts.profiles;
+    $('navCountProxies').textContent = ov.counts.proxies;
+    $('navCountGroups').textContent = ov.counts.groups;
+    $('navCountWorkflows').textContent = ov.counts.workflows;
+    $('sidebarRunning').textContent = ov.counts.running;
+    $('sidebarMcpUrl').textContent = ov.mcpUrl.replace(/^https?:\/\//, '');
+
+    renderGroupSelectors();
+    renderGroups();
+    renderProxies();
+    renderWorkflows();
+    renderSchedules();
+    await loadProfiles();
+  } catch (err) {
+    toast('Lỗi tải dữ liệu: ' + err.message, true);
+  }
+}
+
+async function loadProfiles() {
+  const search = $('profileSearch').value.trim();
+  const groupId = $('profileGroupFilter').value;
+  const qs = new URLSearchParams();
+  if (search) qs.set('search', search);
+  if (groupId) qs.set('groupId', groupId);
+  state.profiles = await api(`/api/profiles?${qs.toString()}`);
+  renderProfiles();
+}
+
+function renderProfiles() {
+  const tbody = $('profilesTbody');
+  if (state.profiles.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:34px;color:#64748b">Chưa có profile nào — bấm <strong>+ Tạo Profile mới</strong> hoặc <strong>Tạo hàng loạt</strong> để bắt đầu (không giới hạn số lượng).</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = state.profiles
+    .map((p) => {
+      let fp = {};
+      try { fp = JSON.parse(p.fingerprint_json || '{}'); } catch {}
+      const checked = state.selectedProfileIds.has(p.id) ? 'checked' : '';
+      const isRun = p.status === 'running';
+      const gpuShort = String(fp.webglRenderer || '').replace(/ANGLE \(|, Direct3D11.*|\)/g, '').slice(0, 34);
+      return `<tr>
+        <td><input type="checkbox" class="prof-chk" data-id="${p.id}" ${checked} /></td>
+        <td class="mono">#${p.id}</td>
+        <td>
+          <strong>${esc(p.name)}</strong>
+          ${p.notes ? `<div class="sub-meta">${esc(p.notes)}</div>` : ''}
+        </td>
+        <td><span class="tag-pill" style="background:${esc(p.group_color)}18;color:${esc(p.group_color)}">${esc(p.group_name)}</span></td>
+        <td>
+          <div><strong>${esc(String(p.os || 'windows').toUpperCase())}</strong> • ${fp.screenWidth || 1920}×${fp.screenHeight || 1080} • ${fp.hardwareConcurrency || 8}C/${fp.deviceMemory || 8}G</div>
+          <div class="sub-meta mono">${esc(gpuShort || 'WebGL Stealth')} • ${esc(fp.timezone || 'Asia/Ho_Chi_Minh')}</div>
+        </td>
+        <td class="mono" style="font-size:11.8px">${esc(p.proxy_label)}</td>
+        <td><span class="tag-pill ${isRun ? 'st-running' : 'st-stopped'}">${isRun ? '● Đang chạy' : 'Đã đóng'}</span></td>
+        <td>
+          <div class="td-actions">
+            ${
+              isRun
+                ? `<button class="btn btn-sm btn-danger" onclick="window.closeProf(${p.id})">Đóng</button>`
+                : `<button class="btn btn-sm btn-success" onclick="window.openProf(${p.id})">Mở</button>`
+            }
+            <button class="btn btn-sm btn-secondary" onclick="window.editProf(${p.id})">Sửa</button>
+            <button class="btn btn-sm btn-secondary" onclick="window.openCookies(${p.id}, '${esc(p.name)}')">Cookies (${p.cookies_count || 0})</button>
+            <button class="btn btn-sm btn-ghost" onclick="window.cloneProf(${p.id})">Nhân bản</button>
+            <button class="btn btn-sm btn-danger-outline" onclick="window.delProf(${p.id})">Xóa</button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  tbody.querySelectorAll('.prof-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const id = Number(chk.dataset.id);
+      if (chk.checked) state.selectedProfileIds.add(id);
+      else state.selectedProfileIds.delete(id);
+    });
+  });
+}
+
+function renderGroupSelectors() {
+  const filterSel = $('profileGroupFilter');
+  const curFilter = filterSel.value;
+  filterSel.innerHTML = `<option value="">Tất cả nhóm (${state.groups.length})</option>` +
+    state.groups.map((g) => `<option value="${g.id}">${esc(g.name)} (${g.profile_count})</option>`).join('');
+  filterSel.value = curFilter;
+
+  $('pmGroup').innerHTML = `<option value="">-- Không chọn nhóm --</option>` +
+    state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('');
+
+  $('pmProxy').innerHTML = `<option value="">Direct (Mạng trực tiếp)</option>` +
+    state.proxies.map((p) => `<option value="${p.id}">[${p.protocol.toUpperCase()}] ${esc(p.name)} (${esc(p.host)}:${p.port})</option>`).join('');
+}
+
+function renderGroups() {
+  $('groupsGrid').innerHTML = state.groups
+    .map(
+      (g) => `<div class="group-card">
+        <div class="row-actions between">
+          <span class="tag-pill" style="background:${esc(g.color)}18;color:${esc(g.color)}">${esc(g.name)}</span>
+          <strong class="mono">${g.profile_count} profile</strong>
+        </div>
+        <div class="hint">${esc(g.description || 'Chưa có mô tả')}</div>
+        <div class="row-actions" style="margin-top:4px">
+          <button class="btn btn-sm btn-secondary" onclick="window.filterByGroup(${g.id})">Xem Profile</button>
+          <button class="btn btn-sm btn-danger-outline" onclick="window.delGroup(${g.id})">Xóa nhóm</button>
+        </div>
+      </div>`,
+    )
+    .join('');
+}
+
+function renderProxies() {
+  const tbody = $('proxiesTbody');
+  if (state.proxies.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Chưa có proxy nào trong kho.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.proxies
+    .map(
+      (p) => `<tr>
+        <td class="mono">#${p.id}</td>
+        <td><strong>${esc(p.name)}</strong></td>
+        <td class="mono">${esc(p.protocol.toUpperCase())}://${esc(p.host)}:${p.port}${p.username ? ` (${esc(p.username)})` : ''}</td>
+        <td><span class="tag-pill st-${esc(p.status)}">${p.status === 'alive' ? '● Sống' : p.status === 'dead' ? '● Chết' : 'Chưa check'}</span></td>
+        <td class="mono">${p.last_ip ? `${esc(p.last_ip)} • ${esc(p.country)}` : '—'}</td>
+        <td class="mono">${p.latency_ms ? `${p.latency_ms}ms` : '—'}</td>
+        <td>
+          <div class="td-actions">
+            <button class="btn btn-sm btn-secondary" onclick="window.checkPrx(${p.id})">Check sống</button>
+            ${p.change_ip_url ? `<button class="btn btn-sm btn-secondary" onclick="window.rotatePrx(${p.id})">Xoay IP</button>` : ''}
+            <button class="btn btn-sm btn-danger-outline" onclick="window.delPrx(${p.id})">Xóa</button>
+          </div>
+        </td>
+      </tr>`,
+    )
+    .join('');
+}
+
+function renderWorkflows() {
+  const list = $('workflowList');
+  list.innerHTML = state.workflows
+    .map(
+      (w) => `<div class="wf-item ${w.id === state.activeWorkflowId ? 'active' : ''}" onclick="window.selectWorkflow(${w.id})">
+        <div class="wf-item-name">${esc(w.name)}</div>
+        <div class="wf-item-meta">${w.mode === 'steps' ? 'Visual Steps' : 'JS Code'} • ${esc(w.category)}</div>
+      </div>`,
+    )
+    .join('');
+
+  $('schWorkflow').innerHTML = state.workflows.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
+  if (!state.activeWorkflowId && state.workflows.length > 0) {
+    window.selectWorkflow(state.workflows[0].id);
+  }
+}
+
+function renderSchedules() {
+  const tbody = $('schedulesTbody');
+  if (state.schedules.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Chưa có lịch chạy tự động nào.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.schedules
+    .map((s) => {
+      let ids = [];
+      try { ids = JSON.parse(s.profile_ids_json || '[]'); } catch {}
+      return `<tr>
+        <td><strong>${esc(s.name)}</strong></td>
+        <td>${esc(s.workflow_name)}</td>
+        <td class="mono">${ids.length} profile (${s.threads} luồng)</td>
+        <td>Mỗi ${s.interval_minutes} phút</td>
+        <td class="mono">${s.next_run_at ? new Date(s.next_run_at).toLocaleString('vi-VN') : '—'}</td>
+        <td><span class="tag-pill ${s.enabled ? 'st-running' : 'st-stopped'}">${s.enabled ? 'Đang bật' : 'Tạm dừng'}</span></td>
+        <td>
+          <div class="td-actions">
+            <button class="btn btn-sm btn-secondary" onclick="window.toggleSchedule(${s.id}, ${s.enabled ? 0 : 1})">${s.enabled ? 'Tắt' : 'Bật'}</button>
+            <button class="btn btn-sm btn-danger-outline" onclick="window.delSchedule(${s.id})">Xóa</button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+async function loadRuns() {
+  state.runs = await api('/api/workflows/runs');
+  $('runsTbody').innerHTML = state.runs
+    .slice(0, 20)
+    .map(
+      (r) => `<tr>
+        <td class="mono">#${r.id}</td>
+        <td>${esc(r.workflow_name)}</td>
+        <td>${esc(r.profile_name)} (#${r.profile_id})</td>
+        <td><span class="tag-pill ${r.status === 'success' ? 'st-alive' : r.status === 'failed' ? 'st-dead' : 'st-unknown'}">${esc(r.status)}</span></td>
+        <td class="mono">${(r.duration_ms / 1000).toFixed(1)}s</td>
+        <td class="mono">${new Date(r.started_at).toLocaleTimeString('vi-VN')}</td>
+      </tr>`,
+    )
+    .join('');
+}
+
+// --- Profile Actions ---
+window.openProf = async (id) => {
+  try {
+    toast(`Đang khởi chạy Chrome cho Profile #${id}...`);
+    const res = await api(`/api/profiles/${id}/open`, { method: 'POST', body: '{}' });
+    toast(`Đã mở Profile #${id} (CDP port ${res.cdpPort})`);
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+window.closeProf = async (id) => {
+  await api(`/api/profiles/${id}/close`, { method: 'POST', body: '{}' });
+  toast(`Đã đóng Profile #${id} và lưu cookies`);
+  await refreshAll();
+};
+
+window.cloneProf = async (id) => {
+  await api(`/api/profiles/${id}/clone`, { method: 'POST', body: '{}' });
+  toast('Đã nhân bản profile mới với vân tay độc lập');
+  await refreshAll();
+};
+
+window.delProf = async (id) => {
+  if (!confirm(`Xóa vĩnh viễn Profile #${id} và toàn bộ dữ liệu trình duyệt của nó?`)) return;
+  await api(`/api/profiles/${id}`, { method: 'DELETE' });
+  state.selectedProfileIds.delete(id);
+  toast(`Đã xóa Profile #${id}`);
+  await refreshAll();
+};
+
+async function previewFp(os) {
+  const realOs = os === 'random' ? 'windows' : os;
+  state.previewFp = await api('/api/profiles/fingerprint/preview', { method: 'POST', body: JSON.stringify({ os: realOs }) });
+  renderFpPreview(state.previewFp);
+}
+
+function renderFpPreview(fp) {
+  if (!fp) return;
+  $('pmFpPreview').innerHTML = [
+    `UA: ${esc(fp.userAgent)}`,
+    `Screen: ${fp.screenWidth}×${fp.screenHeight} (DPR ${fp.deviceScaleFactor}) • CPU: ${fp.hardwareConcurrency} cores • RAM: ${fp.deviceMemory}GB`,
+    `WebGL: ${esc(fp.webglVendor)} | ${esc(fp.webglRenderer)}`,
+    `TZ/Locale: ${esc(fp.timezone)} / ${esc(fp.locale)} • Canvas/Audio/ClientRects: Seed #${fp.seed} • WebRTC: Protected`,
+  ].join('<br/>');
+}
+
+function openProfileModal(batch = false, existing = null) {
+  state.batchCreateMode = batch;
+  $('pmId').value = existing ? existing.id : '';
+  $('modalProfileTitle').textContent = existing ? `Chỉnh sửa Profile #${existing.id}` : batch ? 'Tạo hàng loạt Profile (Không giới hạn)' : 'Tạo Profile mới';
+  $('pmCountWrap').style.display = batch ? 'block' : 'none';
+  $('pmFpBox').style.display = batch ? 'none' : 'block';
+  $('pmName').value = existing ? existing.name : batch ? 'Profile' : `Profile ${state.profiles.length + 1}`;
+  $('pmOs').value = existing ? existing.os : 'windows';
+  $('pmGroup').value = existing?.group_id || '';
+  $('pmProxy').value = existing?.proxy_id || '';
+  $('pmStartupUrl').value = existing?.startup_url || '';
+  $('pmNotes').value = existing?.notes || '';
+  $('profileModal').hidden = false;
+  if (existing) {
+    try { state.previewFp = JSON.parse(existing.fingerprint_json); } catch {}
+    renderFpPreview(state.previewFp);
+  } else if (!batch) {
+    previewFp($('pmOs').value);
+  }
+}
+
+window.editProf = (id) => {
+  const p = state.profiles.find((x) => x.id === id);
+  if (p) openProfileModal(false, p);
+};
+
+window.openCookies = async (id, name) => {
+  $('cmProfileId').value = id;
+  $('cmProfileName').textContent = name;
+  const cookies = await api(`/api/profiles/${id}/cookies`);
+  $('cmCookiesJson').value = JSON.stringify(cookies, null, 2);
+  $('cookiesModal').hidden = false;
+};
+
+$('btnQuickNewProfile').onclick = () => openProfileModal(false);
+$('btnBatchCreate').onclick = () => openProfileModal(true);
+$('closeProfileModal').onclick = $('cancelProfileModal').onclick = () => { $('profileModal').hidden = true; };
+$('closeCookiesModal').onclick = $('cancelCookiesModal').onclick = () => { $('cookiesModal').hidden = true; };
+$('pmOs').onchange = () => { if (!state.batchCreateMode) previewFp($('pmOs').value); };
+$('btnRandomFp').onclick = () => previewFp($('pmOs').value);
+
+$('saveProfileModal').onclick = async () => {
+  try {
+    const id = $('pmId').value;
+    const payload = {
+      name: $('pmName').value.trim(),
+      os: $('pmOs').value,
+      group_id: $('pmGroup').value ? Number($('pmGroup').value) : null,
+      proxy_id: $('pmProxy').value ? Number($('pmProxy').value) : null,
+      startup_url: $('pmStartupUrl').value.trim(),
+      notes: $('pmNotes').value.trim(),
+    };
+    if (state.batchCreateMode) {
+      payload.count = Number($('pmCount').value || 10);
+      payload.startNumber = state.profiles.length + 1;
+      const res = await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
+      toast(`Đã tạo hàng loạt ${res.count} profile với vân tay độc lập!`);
+    } else if (id) {
+      if (state.previewFp) payload.fingerprint = state.previewFp;
+      await api(`/api/profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      toast(`Đã cập nhật Profile #${id}`);
+    } else {
+      if (state.previewFp) payload.fingerprint = state.previewFp;
+      await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
+      toast('Đã tạo Profile mới thành công!');
+    }
+    $('profileModal').hidden = true;
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+$('saveCookiesModal').onclick = async () => {
+  try {
+    const id = Number($('cmProfileId').value);
+    const parsed = JSON.parse($('cmCookiesJson').value || '[]');
+    if (!Array.isArray(parsed)) throw new Error('Cookies phải là mảng JSON [...]');
+    await api(`/api/profiles/${id}/cookies`, { method: 'POST', body: JSON.stringify({ cookies: parsed }) });
+    toast(`Đã lưu ${parsed.length} cookies cho Profile #${id}`);
+    $('cookiesModal').hidden = true;
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+$('checkAllProfiles').onchange = (e) => {
+  const on = e.target.checked;
+  state.selectedProfileIds.clear();
+  if (on) state.profiles.forEach((p) => state.selectedProfileIds.add(p.id));
+  renderProfiles();
+};
+$('profileSearch').oninput = () => loadProfiles();
+$('profileGroupFilter').onchange = () => loadProfiles();
+
+$('btnBatchOpen').onclick = async () => {
+  const ids = Array.from(state.selectedProfileIds);
+  if (ids.length === 0) return toast('Hãy tick chọn ít nhất 1 profile', true);
+  toast(`Đang mở ${ids.length} profile...`);
+  for (const id of ids) {
+    await api(`/api/profiles/${id}/open`, { method: 'POST', body: '{}' }).catch(() => {});
+  }
+  await refreshAll();
+};
+
+$('btnBatchDelete').onclick = async () => {
+  const ids = Array.from(state.selectedProfileIds);
+  if (ids.length === 0) return toast('Chưa chọn profile nào', true);
+  if (!confirm(`Xóa vĩnh viễn ${ids.length} profile đã chọn?`)) return;
+  for (const id of ids) await api(`/api/profiles/${id}`, { method: 'DELETE' }).catch(() => {});
+  state.selectedProfileIds.clear();
+  toast(`Đã xóa ${ids.length} profile`);
+  await refreshAll();
+};
+
+$('btnCloseAll').onclick = async () => {
+  const res = await api('/api/profiles/close-all', { method: 'POST', body: '{}' });
+  toast(`Đã đóng sạch ${res.closed} trình duyệt`);
+  await refreshAll();
+};
+
+$('btnBackupOmni').onclick = async () => {
+  const btn = $('btnBackupOmni');
+  btn.disabled = true;
+  btn.textContent = 'Đang backup 1:1 từ Omnilogin...';
+  try {
+    toast('Đang sao lưu toàn bộ 30 profile, proxy & dữ liệu Chrome từ Omnilogin...');
+    const rep = await api('/api/migrate/omnilogin', { method: 'POST', body: JSON.stringify({ copyUserData: true }) });
+    toast(`Backup 1:1 xong: ${rep.profilesImported} profile • ${rep.userDataCopied} thư mục Chrome User-Data!`);
+    await refreshAll();
+  } catch (err) {
+    toast('Lỗi backup Omnilogin: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Backup 1:1 từ Omnilogin';
+  }
+};
+
+async function loadTelegramStatus() {
+  try {
+    const st = await api('/api/telegram/status');
+    const pill = $('tgStatusPill');
+    const navPill = $('navTgPill');
+    if (st.running) {
+      pill.textContent = `● Online (@${st.botUsername})`;
+      pill.className = 'tag-pill st-running';
+      navPill.textContent = 'ON';
+    } else {
+      pill.textContent = 'Đang tắt';
+      pill.className = 'tag-pill st-stopped';
+      navPill.textContent = 'OFF';
+    }
+    if (st.tokenMasked) $('tgToken').placeholder = `Đã lưu: ${st.tokenMasked} (nhập mới để đổi)`;
+    if (!$('tgChatId').value && (st.savedChatId || st.defaultChatIdFromCodex)) {
+      $('tgChatId').value = st.savedChatId || st.defaultChatIdFromCodex;
+    }
+    $('tgErrorBox').textContent = st.lastError || '';
+    $('codexTestProfile').innerHTML = state.profiles
+      .map((p) => `<option value="${p.id}">Profile ${esc(p.name)} (ID #${p.id})</option>`)
+      .join('');
+  } catch {}
+}
+
+$('btnStartTg').onclick = async () => {
+  try {
+    const res = await api('/api/telegram/start', {
+      method: 'POST',
+      body: JSON.stringify({ token: $('tgToken').value.trim(), chatId: $('tgChatId').value.trim() }),
+    });
+    toast(`Đã bật Telegram Bot @${res.botUsername}! Kiểm tra tin nhắn Telegram ngay.`);
+    await loadTelegramStatus();
+  } catch (err) {
+    toast(err.message, true);
+    await loadTelegramStatus();
+  }
+};
+
+$('btnStopTg').onclick = async () => {
+  await api('/api/telegram/stop', { method: 'POST', body: '{}' });
+  toast('Đã tắt Telegram Bot DannyBrowser');
+  await loadTelegramStatus();
+};
+
+window.runCodexQuick = async (scriptFile) => {
+  const pid = Number($('codexTestProfile').value);
+  if (!pid) return toast('Chưa có profile nào — bấm Backup 1:1 từ Omnilogin trước!', true);
+  $('codexTestOut').textContent = `Đang chạy ${scriptFile} trên Profile #${pid} (DannyBrowser)...`;
+  try {
+    const res = await api('/api/codex/run', {
+      method: 'POST',
+      body: JSON.stringify({ scriptFile, profileId: pid, windowMode: 'normal', closeAfter: false }),
+    });
+    $('codexTestOut').textContent = JSON.stringify(res, null, 2).slice(0, 3000);
+    toast(res.ok ? `Chạy ${scriptFile} thành công!` : `Lỗi: ${res.error}`, !res.ok);
+  } catch (err) {
+    $('codexTestOut').textContent = 'Lỗi: ' + err.message;
+  }
+};
+
+// --- Proxies ---
+$('btnImportProxies').onclick = async () => {
+  const bulkText = $('bulkProxyInput').value.trim();
+  if (!bulkText) return toast('Dán danh sách proxy trước khi nhập', true);
+  const res = await api('/api/proxies', { method: 'POST', body: JSON.stringify({ bulkText }) });
+  $('bulkProxyInput').value = '';
+  toast(`Đã nhập ${res.count} proxy vào kho`);
+  await refreshAll();
+};
+
+$('btnAddSingleProxy').onclick = async () => {
+  try {
+    await api('/api/proxies', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('prxName').value.trim(),
+        protocol: $('prxProto').value,
+        host: $('prxHost').value.trim(),
+        port: Number($('prxPort').value),
+        username: $('prxUser').value.trim(),
+        password: $('prxPass').value.trim(),
+        change_ip_url: $('prxRotateUrl').value.trim(),
+      }),
+    });
+    toast('Đã thêm proxy mới');
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+window.checkPrx = async (id) => {
+  toast(`Đang kiểm tra Proxy #${id}...`);
+  const res = await api(`/api/proxies/${id}/check`, { method: 'POST', body: '{}' });
+  toast(res.alive ? `Proxy #${id} SỐNG (${res.ip} • ${res.latencyMs}ms)` : `Proxy #${id} CHẾT: ${res.error || ''}`, !res.alive);
+  await refreshAll();
+};
+
+$('btnCheckAllProxies').onclick = async () => {
+  toast(`Đang kiểm tra ${state.proxies.length} proxy...`);
+  await Promise.all(state.proxies.map((p) => api(`/api/proxies/${p.id}/check`, { method: 'POST', body: '{}' }).catch(() => {})));
+  toast('Đã kiểm tra xong toàn bộ kho Proxy');
+  await refreshAll();
+};
+
+window.rotatePrx = async (id) => {
+  const res = await api(`/api/proxies/${id}/rotate`, { method: 'POST', body: '{}' });
+  toast(res.ok ? `Đã xoay IP Proxy #${id}` : `Lỗi xoay IP: ${res.message}`, !res.ok);
+};
+window.delPrx = async (id) => {
+  await api(`/api/proxies/${id}`, { method: 'DELETE' });
+  await refreshAll();
+};
+
+// --- Groups ---
+$('btnCreateGroup').onclick = async () => {
+  try {
+    await api('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify({ name: $('grpName').value, color: $('grpColor').value, description: $('grpDesc').value }),
+    });
+    $('grpName').value = '';
+    $('grpDesc').value = '';
+    toast('Đã tạo nhóm mới');
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+window.filterByGroup = (id) => {
+  $('profileGroupFilter').value = String(id);
+  document.querySelector('.nav-item[data-tab="profiles"]').click();
+  loadProfiles();
+};
+window.delGroup = async (id) => {
+  if (!confirm('Xóa nhóm này? (Các profile trong nhóm vẫn được giữ nguyên)')) return;
+  await api(`/api/groups/${id}`, { method: 'DELETE' });
+  await refreshAll();
+};
+
+// --- AI Workflow Studio ---
+window.selectWorkflow = (id) => {
+  const wf = state.workflows.find((w) => w.id === id);
+  if (!wf) return;
+  state.activeWorkflowId = wf.id;
+  $('wfName').value = wf.name;
+  $('wfMode').value = wf.mode;
+  $('wfCategory').value = wf.category;
+  $('wfDesc').value = wf.description;
+  $('wfCode').value = wf.mode === 'steps' ? wf.steps_json : wf.code;
+  document.querySelectorAll('.wf-item').forEach((el) => el.classList.remove('active'));
+  renderWorkflows();
+};
+
+$('btnNewWorkflow').onclick = () => {
+  state.activeWorkflowId = null;
+  $('wfName').value = 'Kịch bản mới';
+  $('wfMode').value = 'code';
+  $('wfCategory').value = 'Automation';
+  $('wfDesc').value = '';
+  $('wfCode').value = `log('Bắt đầu chạy trên ' + profile.name);\nawait page.goto('https://example.com', { waitUntil: 'domcontentloaded' });\nawait sleep(2000);\nreturn { ok: true, title: await page.title() };`;
+  renderWorkflows();
+};
+
+$('btnSaveWorkflow').onclick = async () => {
+  try {
+    const mode = $('wfMode').value;
+    const payload = {
+      name: $('wfName').value.trim(),
+      description: $('wfDesc').value.trim(),
+      mode,
+      category: $('wfCategory').value.trim() || 'General',
+      code: mode === 'code' ? $('wfCode').value : '',
+      steps_json: mode === 'steps' ? $('wfCode').value : '[]',
+    };
+    if (state.activeWorkflowId) {
+      await api(`/api/workflows/${state.activeWorkflowId}`, { method: 'PUT', body: JSON.stringify(payload) });
+      toast('Đã lưu cập nhật kịch bản');
+    } else {
+      const created = await api('/api/workflows', { method: 'POST', body: JSON.stringify(payload) });
+      state.activeWorkflowId = created.id;
+      toast('Đã tạo kịch bản mới');
+    }
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+$('btnDeleteWorkflow').onclick = async () => {
+  if (!state.activeWorkflowId) return;
+  if (!confirm('Xóa kịch bản này?')) return;
+  await api(`/api/workflows/${state.activeWorkflowId}`, { method: 'DELETE' });
+  state.activeWorkflowId = null;
+  toast('Đã xóa kịch bản');
+  await refreshAll();
+};
+
+$('btnAiGenerate').onclick = async () => {
+  const prompt = $('aiWfPrompt').value.trim();
+  const mode = $('aiWfMode').value;
+  if (!prompt) return toast('Hãy nhập mô tả kịch bản cần AI viết', true);
+  const btn = $('btnAiGenerate');
+  btn.disabled = true;
+  btn.textContent = 'Đang tạo bằng AI...';
+  try {
+    const gen = await api('/api/workflows/ai-generate', { method: 'POST', body: JSON.stringify({ prompt, mode }) });
+    state.activeWorkflowId = null;
+    $('wfName').value = gen.name;
+    $('wfDesc').value = gen.description;
+    $('wfMode').value = gen.mode;
+    $('wfCode').value = gen.mode === 'steps' ? gen.steps_json : gen.code;
+    toast('AI đã sinh kịch bản xong — bấm "Lưu kịch bản" để dùng ngay!');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Tạo bằng AI';
+  }
+};
+
+$('btnRunWorkflowBatch').onclick = async () => {
+  if (!state.activeWorkflowId) return toast('Hãy lưu hoặc chọn 1 kịch bản trước khi chạy', true);
+  const target = $('wfRunTarget').value;
+  const profileIds = target === 'all' ? state.profiles.map((p) => p.id) : Array.from(state.selectedProfileIds);
+  if (profileIds.length === 0) return toast('Hãy tick chọn profile ở Tab Quản lý Profile (hoặc chọn Toàn bộ Profile)', true);
+  try {
+    await api('/api/workflows/run-batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        workflowId: state.activeWorkflowId,
+        profileIds,
+        threads: Number($('wfThreads').value || 3),
+        windowMode: $('wfWindowMode').value,
+        closeAfter: true,
+      }),
+    });
+    toast(`Đã bắt đầu chạy trên ${profileIds.length} profile!`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+$('btnStopWorkflowBatch').onclick = async () => {
+  await api('/api/workflows/stop-batch', { method: 'POST', body: '{}' });
+  toast('Đã gửi lệnh dừng toàn bộ luồng');
+};
+
+$('btnClearConsole').onclick = () => { $('liveConsole').textContent = ''; };
+
+// --- Schedules ---
+$('btnCreateSchedule').onclick = async () => {
+  try {
+    const rawIds = $('schProfileIds').value
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    const profile_ids = rawIds.length > 0 ? rawIds : state.profiles.map((p) => p.id);
+    await api('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('schName').value.trim(),
+        workflow_id: Number($('schWorkflow').value),
+        interval_minutes: Number($('schInterval').value || 60),
+        threads: Number($('schThreads').value || 3),
+        profile_ids,
+      }),
+    });
+    $('schName').value = '';
+    toast('Đã tạo lịch chạy tự động');
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+window.toggleSchedule = async (id, enabled) => {
+  await api(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+  await refreshAll();
+};
+window.delSchedule = async (id) => {
+  await api(`/api/schedules/${id}`, { method: 'DELETE' });
+  await refreshAll();
+};
+
+// --- MCP Info & Test ---
+async function loadMcpInfo() {
+  const info = await api('/api/mcp/info');
+  const snippet = {
+    mcpServers: {
+      'danny-browser': {
+        serverUrl: info.endpoint,
+      },
+    },
+  };
+  $('mcpSnippet').textContent = JSON.stringify(snippet, null, 2);
+  $('mcpToolsGrid').innerHTML = info.tools
+    .map((t) => `<div class="tool-card"><div class="tool-name">${esc(t.name)}</div><div class="tool-desc">${esc(t.description)}</div></div>`)
+    .join('');
+}
+
+$('btnCopyMcpConfig').onclick = () => {
+  navigator.clipboard.writeText($('mcpSnippet').textContent);
+  toast('Đã sao chép cấu hình MCP JSON');
+};
+
+$('btnTestMcp').onclick = async () => {
+  try {
+    const res = await fetch('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_overview', arguments: {} } }),
+    });
+    const data = await res.json();
+    $('mcpTestOut').textContent = data?.result?.content?.[0]?.text || JSON.stringify(data, null, 2);
+    toast('MCP Server phản hồi HTTP 200 OK!');
+  } catch (err) {
+    $('mcpTestOut').textContent = 'Lỗi: ' + err.message;
+  }
+};
+
+// --- Settings ---
+async function loadSettings() {
+  const s = await api('/api/settings');
+  $('setChromePath').value = s.chrome_path || '';
+  $('setWindowMode').value = s.window_mode || 'tile';
+  $('setStartupUrl').value = s.default_startup_url || '';
+  $('setDeepseekKey').value = '';
+  $('setDeepseekKey').placeholder = s.deepseek_api_key_masked
+    ? `Đã lưu: ${s.deepseek_api_key_masked} (nhập mới để thay)`
+    : 'sk-... (tự dùng key từ C:\\Codex\\.env nếu để trống)';
+}
+
+$('btnSaveSettings').onclick = async () => {
+  const payload = {
+    chrome_path: $('setChromePath').value.trim(),
+    window_mode: $('setWindowMode').value,
+    default_startup_url: $('setStartupUrl').value.trim(),
+  };
+  if ($('setDeepseekKey').value.trim()) {
+    payload.deepseek_api_key = $('setDeepseekKey').value.trim();
+  }
+  await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+  toast('Đã lưu cài đặt hệ thống');
+  await loadSettings();
+};
+
+// --- Live SSE Log Stream ---
+function connectSse() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('log', (e) => {
+    try {
+      const evt = JSON.parse(e.data);
+      const box = $('liveConsole');
+      box.textContent += (box.textContent ? '\n' : '') + evt.line;
+      box.scrollTop = box.scrollHeight;
+    } catch {}
+  });
+  es.addEventListener('batch', (e) => {
+    try {
+      const b = JSON.parse(e.data);
+      const pill = $('batchProgressPill');
+      if (b.active) {
+        pill.textContent = `Đang chạy: ${b.completed}/${b.total} (${b.succeeded} OK, ${b.failed} lỗi)`;
+        pill.style.background = '#dcfce7';
+        pill.style.color = '#166534';
+      } else if (b.total > 0) {
+        pill.textContent = `Xong: ${b.succeeded}/${b.total} thành công`;
+        pill.style.background = '#e2e8f0';
+        pill.style.color = '#334155';
+        refreshAll();
+        loadRuns();
+      }
+    } catch {}
+  });
+}
+
+// --- Theme Toggle (Dark Studio default + Light mode) ---
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('db_theme', theme);
+  const btn = $('btnToggleTheme');
+  if (btn) btn.textContent = theme === 'dark' ? 'Giao diện Sáng' : 'Giao diện Tối';
+}
+applyTheme(localStorage.getItem('db_theme') || 'dark');
+if ($('btnToggleTheme')) {
+  $('btnToggleTheme').onclick = () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  };
+}
+
+// --- Live Monitor, Extensions, 2FA TOTP, Kernels & Omni Live-Link ---
+let monitorTimer = null;
+let totpTimer = null;
+
+async function loadMonitor() {
+  try {
+    const d = await api('/api/monitor/live?shots=1');
+    if ($('monRunningCount')) $('monRunningCount').textContent = d.runningCount;
+    if ($('navCountRunning')) $('navCountRunning').textContent = d.runningCount;
+    if ($('monPumpState')) {
+      $('monPumpState').textContent = d.telegram?.pumpActive
+        ? `${d.telegram.pumpLabel} • Vòng ${d.telegram.round} (${d.telegram.completed}/${d.telegram.total})`
+        : 'Đang rảnh';
+    }
+    if ($('monDermaPages')) $('monDermaPages').textContent = d.traffic?.totals?.dermaPages || 0;
+    if ($('monDermaHits')) $('monDermaHits').textContent = `${d.traffic?.totals?.dermaSerpHits || 0} trúng SERP Google`;
+    if ($('monPharmaPages')) $('monPharmaPages').textContent = d.traffic?.totals?.pharmaPages || 0;
+    if ($('monPharmaHits')) $('monPharmaHits').textContent = `${d.traffic?.totals?.pharmaSerpHits || 0} trúng SERP Google`;
+    if ($('monProfilesReported')) $('monProfilesReported').textContent = d.traffic?.totals?.profilesReported || 0;
+
+    const grid = $('liveScreensGrid');
+    if (grid) {
+      if (!d.screens || d.screens.length === 0) {
+        grid.innerHTML = '<div class="hint">Chưa có profile nào đang mở. Bấm Mở ở tab Profile hoặc chạy bơm từ Telegram để theo dõi trực tiếp tại đây.</div>';
+      } else {
+        grid.innerHTML = d.screens
+          .map(
+            (s) => `<div class="screen-card">
+              <div class="screen-head">
+                <strong>Profile ${esc(s.profileName)} (#${s.profileId})</strong>
+                <button class="btn btn-sm btn-danger" onclick="window.closeProf(${s.profileId})">Đóng</button>
+              </div>
+              ${s.screenshot ? `<img class="screen-img" src="${s.screenshot}" alt="Profile ${esc(s.profileName)}" />` : `<div class="screen-img" style="display:grid;place-items:center;color:#64748b">Đang tải khung hình...</div>`}
+              <div class="screen-foot" title="${esc(s.url)}">${esc(s.title || s.url)}</div>
+            </div>`,
+          )
+          .join('');
+      }
+    }
+
+    const tbody = $('monTrafficTbody');
+    if (tbody) {
+      const rows = d.traffic?.rows || [];
+      tbody.innerHTML =
+        rows.length === 0
+          ? '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--muted)">Chưa có dữ liệu phiên bơm nào.</td></tr>'
+          : rows
+              .map(
+                (r) => `<tr>
+                  <td class="mono"><strong>#${r.profileId}</strong></td>
+                  <td class="mono">${esc(r.dermaChannel)} • #${r.dermaRank || '—'} • ${r.dermaPages}tr</td>
+                  <td>${esc(r.dermaKeyword)}</td>
+                  <td class="mono">${esc(r.pharmaChannel)} • #${r.pharmaRank || '—'} • ${r.pharmaPages}tr</td>
+                  <td>${esc(r.pharmaKeyword)}</td>
+                  <td class="mono">${new Date(r.updatedAt).toLocaleString('vi-VN')}</td>
+                </tr>`,
+              )
+              .join('');
+    }
+  } catch {}
+}
+if ($('btnRefreshMonitor')) $('btnRefreshMonitor').onclick = () => loadMonitor();
+
+async function loadExtensions() {
+  try {
+    const items = await api('/api/extensions');
+    if ($('navCountExtensions')) $('navCountExtensions').textContent = items.length;
+    const tbody = $('extensionsTbody');
+    if (!tbody) return;
+    tbody.innerHTML =
+      items.length === 0
+        ? '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--muted)">Chưa cài Extension nào.</td></tr>'
+        : items
+            .map(
+              (e) => `<tr>
+                <td><strong>${esc(e.name)}</strong><div class="sub-meta">${esc(e.description || '')}</div></td>
+                <td class="mono">${esc(e.version)}</td>
+                <td class="mono">${esc(e.path)}</td>
+                <td>${e.scope === 'all' ? 'Toàn bộ Profile' : `Riêng (${esc(e.profile_ids_json)})`}</td>
+                <td><span class="tag-pill ${e.enabled ? 'st-running' : 'st-stopped'}">${e.enabled ? 'Đang bật' : 'Đã tắt'}</span></td>
+                <td>
+                  <div class="td-actions">
+                    <button class="btn btn-sm btn-secondary" onclick="window.toggleExt(${e.id}, ${e.enabled ? 0 : 1})">${e.enabled ? 'Tắt' : 'Bật'}</button>
+                    <button class="btn btn-sm btn-danger-outline" onclick="window.delExt(${e.id})">Xóa</button>
+                  </div>
+                </td>
+              </tr>`,
+            )
+            .join('');
+  } catch {}
+}
+if ($('btnAddExtension')) {
+  $('btnAddExtension').onclick = async () => {
+    try {
+      const ids = ($('extProfileIds').value || '')
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      await api('/api/extensions', {
+        method: 'POST',
+        body: JSON.stringify({
+          path: $('extPath').value.trim(),
+          name: $('extName').value.trim(),
+          scope: $('extScope').value,
+          profile_ids: ids,
+        }),
+      });
+      $('extPath').value = '';
+      $('extName').value = '';
+      toast('Đã cài đặt Extension thành công');
+      await loadExtensions();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+window.toggleExt = async (id, enabled) => {
+  await api(`/api/extensions/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+  await loadExtensions();
+};
+window.delExt = async (id) => {
+  await api(`/api/extensions/${id}`, { method: 'DELETE' });
+  await loadExtensions();
+};
+
+async function loadTotp() {
+  try {
+    const items = await api('/api/totp');
+    if ($('navCountTotp')) $('navCountTotp').textContent = items.length;
+    const grid = $('totpGrid');
+    if (!grid) return;
+    if (items.length === 0) {
+      grid.innerHTML = '<div class="hint">Chưa có khóa 2FA nào. Thêm Base32 secret ở trên để tự sinh mã 6 số realtime.</div>';
+      return;
+    }
+    grid.innerHTML = items
+      .map((t) => {
+        const rem = t.otp?.remainingSeconds || 0;
+        const pct = Math.max(0, Math.min(100, Math.round((rem / 30) * 100)));
+        const code = t.otp?.code || '------';
+        const formatted = code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+        return `<div class="totp-card">
+          <div class="row-actions between">
+            <strong>${esc(t.label)}</strong>
+            ${t.profile_id ? `<span class="tag-pill st-stopped">#${t.profile_id}</span>` : ''}
+          </div>
+          <div class="sub-meta">${esc(t.account || '2FA TOTP')}</div>
+          <div class="totp-code" title="Bấm để sao chép mã 2FA" onclick="navigator.clipboard.writeText('${code}');toast('Đã copy mã 2FA: ${code}')">${formatted}</div>
+          <div class="totp-bar-wrap"><div class="totp-bar" style="width:${pct}%"></div></div>
+          <div class="row-actions between">
+            <span class="sub-meta">Đổi mã sau ${rem}s</span>
+            <button class="btn btn-sm btn-danger-outline" onclick="window.delTotp(${t.id})">Xóa</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+  } catch {}
+}
+if ($('btnAddTotp')) {
+  $('btnAddTotp').onclick = async () => {
+    try {
+      await api('/api/totp', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: $('totpLabel').value.trim(),
+          account: $('totpAccount').value.trim(),
+          secret: $('totpSecret').value.trim(),
+          profile_id: $('totpProfileId').value ? Number($('totpProfileId').value) : null,
+        }),
+      });
+      $('totpLabel').value = '';
+      $('totpAccount').value = '';
+      $('totpSecret').value = '';
+      $('totpProfileId').value = '';
+      toast('Đã thêm khóa 2FA TOTP');
+      await loadTotp();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+window.delTotp = async (id) => {
+  await api(`/api/totp/${id}`, { method: 'DELETE' });
+  await loadTotp();
+};
+
+async function loadKernelsAndOmni(checkOnline = false) {
+  try {
+    const [k, o] = await Promise.all([
+      api(`/api/kernels${checkOnline ? '?checkOnline=1' : ''}`),
+      api('/api/omni-link/status'),
+    ]);
+    if ($('kernelActiveBadge')) $('kernelActiveBadge').textContent = `Chromium ${k.activeMajor} (${k.activeVersion})`;
+    if ($('navKernelPill')) $('navKernelPill').textContent = String(k.activeMajor);
+    if ($('kernelActivePath')) $('kernelActivePath').textContent = k.activePath;
+    if ($('kernelOnlineLatest')) {
+      $('kernelOnlineLatest').textContent = k.latestOnlineStable
+        ? `${k.latestOnlineStable.version} (${k.latestOnlineStable.source})${k.latestOnlineStable.updateAvailable ? ' — CÓ BẢN MỚI' : ' — Đang mới nhất'}`
+        : 'Bấm "Kiểm tra bản mới Online" để quét';
+    }
+    const tbody = $('kernelsTbody');
+    if (tbody) {
+      tbody.innerHTML = (k.kernels || [])
+        .map(
+          (item) => `<tr>
+            <td><strong>${esc(item.label)}</strong></td>
+            <td class="mono">${esc(item.version)}</td>
+            <td>${item.installedInApp ? '<span class="tag-pill st-running">Trong App</span>' : '<span class="tag-pill st-unknown">Kho máy</span>'}</td>
+            <td class="mono">${esc(item.exePath)}</td>
+            <td style="text-align:right">
+              ${item.active ? '<span class="tag-pill st-running">Đang sử dụng</span>' : `<button class="btn btn-sm btn-primary" onclick="window.activateKernel(${JSON.stringify(item.exePath).replace(/"/g, '&quot;')})">Chuyển sang nhân này</button>`}
+            </td>
+          </tr>`,
+        )
+        .join('');
+    }
+
+    if ($('omniLinkStatePill')) {
+      $('omniLinkStatePill').textContent = o.omniApiOnline ? 'Omni API Online (35353)' : `Thư mục gốc (${o.omniLocalFoldersCount} profiles)`;
+      $('omniLinkStatePill').className = `tag-pill ${o.omniApiOnline ? 'st-running' : 'st-unknown'}`;
+    }
+    if ($('omniLinkSummary')) {
+      $('omniLinkSummary').textContent = `${o.lastSummary}${o.lastSyncAt ? ` • Lần cuối: ${new Date(o.lastSyncAt).toLocaleString('vi-VN')}` : ''}`;
+    }
+    if ($('chkOmniAutoSync')) $('chkOmniAutoSync').checked = Boolean(o.autoSyncEnabled);
+    if ($('selOmniInterval')) $('selOmniInterval').value = String(o.intervalMinutes || 15);
+  } catch {}
+}
+
+window.activateKernel = async (exePath) => {
+  try {
+    toast('Đang chuyển đổi nhân trình duyệt & đồng bộ vân tay...');
+    const r = await api('/api/kernels/activate', { method: 'POST', body: JSON.stringify({ exePath }) });
+    toast(`Đã kích hoạt Chromium ${r.version} & đồng bộ ${r.profilesSynced} profile`);
+    await loadKernelsAndOmni(false);
+    await loadSettings();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+if ($('btnCheckKernelOnline')) {
+  $('btnCheckKernelOnline').onclick = async () => {
+    toast('Đang kiểm tra bản cập nhật Chromium mới nhất...');
+    await loadKernelsAndOmni(true);
+    toast('Đã hoàn tất kiểm tra bản cập nhật nhân trình duyệt');
+  };
+}
+if ($('btnInstallLatestKernel')) {
+  $('btnInstallLatestKernel').onclick = async () => {
+    try {
+      toast('Đang tải & cài đặt Chromium bản mới nhất (có thể mất 1-2 phút)...');
+      const r = await api('/api/kernels/install-latest', { method: 'POST', body: '{}' });
+      toast(`Đã cài & kích hoạt Chromium ${r.version} (${r.profilesSynced} vân tay đã cập nhật)`);
+      await loadKernelsAndOmni(false);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+if ($('btnSyncAllFingerprints')) {
+  $('btnSyncAllFingerprints').onclick = async () => {
+    const r = await api('/api/kernels/sync-fingerprints', { method: 'POST', body: '{}' });
+    toast(`Đã đồng bộ vân tay ${r.profilesSynced} profile khớp 100% nhân đang chạy`);
+    await refreshAll();
+  };
+}
+if ($('btnSaveOmniLink')) {
+  $('btnSaveOmniLink').onclick = async () => {
+    await api('/api/omni-link/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        autoSyncEnabled: $('chkOmniAutoSync').checked,
+        intervalMinutes: Number($('selOmniInterval').value || 15),
+      }),
+    });
+    toast('Đã lưu cấu hình Omni Live-Link');
+    await loadKernelsAndOmni(false);
+  };
+}
+if ($('btnOmniSyncNow')) {
+  $('btnOmniSyncNow').onclick = async () => {
+    toast('Đang đồng bộ tăng dần từ Omnilogin...');
+    const r = await api('/api/omni-link/sync', { method: 'POST', body: JSON.stringify({ forceCookies: false }) });
+    toast(r.summary, !r.ok);
+    await loadKernelsAndOmni(false);
+    await refreshAll();
+  };
+}
+if ($('btnOmniSyncCookies')) {
+  $('btnOmniSyncCookies').onclick = async () => {
+    toast('Đang đồng bộ lại cookies an toàn từ Omnilogin...');
+    const r = await api('/api/omni-link/sync', { method: 'POST', body: JSON.stringify({ forceCookies: true }) });
+    toast(r.summary, !r.ok);
+    await loadKernelsAndOmni(false);
+    await refreshAll();
+  };
+}
+
+// Hook tab-specific live refresh intervals cleanly
+document.querySelectorAll('.nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    clearInterval(monitorTimer);
+    clearInterval(totpTimer);
+    if (tab === 'monitor') {
+      loadMonitor();
+      monitorTimer = setInterval(loadMonitor, 2500);
+    } else if (tab === 'extensions') {
+      loadExtensions();
+    } else if (tab === 'totp') {
+      loadTotp();
+      totpTimer = setInterval(loadTotp, 1000);
+    } else if (tab === 'kernels') {
+      loadKernelsAndOmni(false);
+    }
+  });
+});
+
+connectSse();
+refreshAll();
+loadKernelsAndOmni(false);
+loadExtensions();
+loadTotp();
+setInterval(() => refreshAll(), 10000);

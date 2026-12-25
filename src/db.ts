@@ -1,0 +1,721 @@
+// TypeScript (Node.js v24 ESM, Windows) — Native SQLite storage for DannyBrowser Studio (Unlimited Profiles)
+
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { generateFingerprint, type FingerprintConfig, type OsType } from './fingerprint.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+export const APP_ROOT = resolve(__dirname, '..');
+export const DATA_DIR = join(APP_ROOT, 'data');
+export const PROFILES_DATA_DIR = join(DATA_DIR, 'profiles');
+export const DB_PATH = join(DATA_DIR, 'danny-browser.sqlite');
+
+export type GroupRow = {
+  id: number;
+  name: string;
+  color: string;
+  description: string;
+  created_at: string;
+};
+
+export type ProxyRow = {
+  id: number;
+  name: string;
+  protocol: 'http' | 'https' | 'socks5';
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  change_ip_url: string;
+  status: 'unknown' | 'alive' | 'dead';
+  last_ip: string;
+  country: string;
+  latency_ms: number;
+  last_checked_at: string;
+  created_at: string;
+};
+
+export type ProfileRow = {
+  id: number;
+  name: string;
+  group_id: number | null;
+  proxy_id: number | null;
+  os: OsType;
+  notes: string;
+  tags: string;
+  startup_url: string;
+  fingerprint_json: string;
+  cookies_json: string;
+  status: 'stopped' | 'running';
+  last_opened_at: string;
+  created_at: string;
+};
+
+export type WorkflowRow = {
+  id: number;
+  name: string;
+  description: string;
+  mode: 'code' | 'steps';
+  code: string;
+  steps_json: string;
+  category: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WorkflowRunRow = {
+  id: number;
+  workflow_id: number | null;
+  workflow_name: string;
+  profile_id: number;
+  profile_name: string;
+  status: 'running' | 'success' | 'failed' | 'stopped';
+  logs: string;
+  result_json: string;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+};
+
+export type ScheduleRow = {
+  id: number;
+  name: string;
+  workflow_id: number;
+  profile_ids_json: string;
+  interval_minutes: number;
+  threads: number;
+  enabled: number;
+  last_run_at: string;
+  next_run_at: string;
+  created_at: string;
+};
+
+let dbInstance: DatabaseSync | null = null;
+
+function detectDefaultChromePath(): string {
+  const candidates = [
+    process.env.CHROME_PATH || '',
+    join(APP_ROOT, 'browser', 'chromium-141', 'Chrome-bin', 'chrome.exe'),
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return join(APP_ROOT, 'browser', 'chromium-141', 'Chrome-bin', 'chrome.exe');
+}
+
+export function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+  mkdirSync(DATA_DIR, { recursive: true });
+  mkdirSync(PROFILES_DATA_DIR, { recursive: true });
+
+  const db = new DatabaseSync(DB_PATH);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      color TEXT NOT NULL DEFAULT '#2563eb',
+      description TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS proxies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL DEFAULT '',
+      protocol TEXT NOT NULL DEFAULT 'http',
+      host TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      username TEXT NOT NULL DEFAULT '',
+      password TEXT NOT NULL DEFAULT '',
+      change_ip_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unknown',
+      last_ip TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      last_checked_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
+      proxy_id INTEGER REFERENCES proxies(id) ON DELETE SET NULL,
+      os TEXT NOT NULL DEFAULT 'windows',
+      notes TEXT NOT NULL DEFAULT '',
+      tags TEXT NOT NULL DEFAULT '',
+      startup_url TEXT NOT NULL DEFAULT 'https://browserleaks.com/ip',
+      fingerprint_json TEXT NOT NULL,
+      cookies_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'stopped',
+      last_opened_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workflows (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'code',
+      code TEXT NOT NULL DEFAULT '',
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      category TEXT NOT NULL DEFAULT 'General',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workflow_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workflow_id INTEGER,
+      workflow_name TEXT NOT NULL DEFAULT '',
+      profile_id INTEGER NOT NULL,
+      profile_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running',
+      logs TEXT NOT NULL DEFAULT '',
+      result_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      finished_at TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      workflow_id INTEGER NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+      profile_ids_json TEXT NOT NULL DEFAULT '[]',
+      interval_minutes INTEGER NOT NULL DEFAULT 60,
+      threads INTEGER NOT NULL DEFAULT 3,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_run_at TEXT NOT NULL DEFAULT '',
+      next_run_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS extensions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT '1.0.0',
+      description TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      scope TEXT NOT NULL DEFAULT 'all',
+      profile_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS totp_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      label TEXT NOT NULL,
+      issuer TEXT NOT NULL DEFAULT '',
+      account TEXT NOT NULL DEFAULT '',
+      secret TEXT NOT NULL,
+      profile_id INTEGER DEFAULT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
+  // Non-destructive column migration for existing DBs (totp_secret per profile)
+  try {
+    db.exec(`ALTER TABLE profiles ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`);
+  } catch {}
+
+  // Reset any stale 'running' statuses on clean boot
+  db.prepare(`UPDATE profiles SET status = 'stopped'`).run();
+
+  // Seed default settings if absent
+  const seedSetting = (key: string, value: string) => {
+    db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`).run(key, value);
+  };
+  const bundledBrowser = join(APP_ROOT, 'browser', 'chromium-141', 'Chrome-bin', 'chrome.exe');
+  seedSetting('chrome_path', detectDefaultChromePath());
+  if (existsSync(bundledBrowser)) {
+    const curPathRow = db.prepare(`SELECT value FROM settings WHERE key = 'chrome_path'`).get() as { value?: string } | undefined;
+    const curPath = String(curPathRow?.value || '');
+    if (
+      !curPath ||
+      !existsSync(curPath) ||
+      /Google\\Chrome\\Application\\chrome\.exe$/i.test(curPath) ||
+      /pw-chromium/i.test(curPath) ||
+      /browser\\Chrome-bin\\chrome\.exe$/i.test(curPath)
+    ) {
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'chrome_path'`).run(bundledBrowser);
+    }
+  }
+  seedSetting('window_mode', 'tile'); // 'tile' | 'normal' | 'hidden'
+  seedSetting('deepseek_api_key', process.env.DEEPSEEK_API_KEY || '');
+  seedSetting('deepseek_model', process.env.DEEPSEEK_MODEL || 'deepseek-chat');
+  seedSetting('default_startup_url', 'https://whoer.net/');
+
+  // Seed default group & starter workflows on first boot
+  const grpCount = (db.prepare(`SELECT COUNT(*) AS c FROM groups`).get() as { c: number }).c;
+  if (grpCount === 0) {
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO groups (name, color, description, created_at) VALUES (?, ?, ?, ?)`).run(
+      'Mặc định',
+      '#2563eb',
+      'Nhóm profile chính',
+      now,
+    );
+    db.prepare(`INSERT INTO groups (name, color, description, created_at) VALUES (?, ?, ?, ?)`).run(
+      'SEO & Automation',
+      '#059669',
+      'Nhóm chạy workflow tự động hóa & SEO',
+      now,
+    );
+  }
+
+  const wfCount = (db.prepare(`SELECT COUNT(*) AS c FROM workflows`).get() as { c: number }).c;
+  if (wfCount === 0) {
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'Kiểm tra Vân tay & IP (Fingerprint Audit)',
+      'Mở trang kiểm tra IP, WebGL, User-Agent, Webdriver và xuất báo cáo JSON tức thì.',
+      'code',
+      `// Biến có sẵn: page (Playwright), profile, params, log(), sleep()
+log('Bắt đầu kiểm tra vân tay trình duyệt cho profile: ' + profile.name);
+await page.goto('https://httpbin.org/headers', { waitUntil: 'domcontentloaded', timeout: 30000 });
+const headersText = await page.textContent('body');
+
+const fpCheck = await page.evaluate(() => ({
+  webdriver: navigator.webdriver,
+  userAgent: navigator.userAgent,
+  platform: navigator.platform,
+  languages: navigator.languages,
+  hardwareConcurrency: navigator.hardwareConcurrency,
+  deviceMemory: navigator.deviceMemory,
+  screen: { w: screen.width, h: screen.height, dpr: window.devicePixelRatio },
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  webgl: (() => {
+    try {
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl');
+      const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      return ext ? { vendor: gl.getParameter(ext.UNMASKED_VENDOR_WEBGL), renderer: gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) } : null;
+    } catch { return null; }
+  })()
+}));
+
+log('Fingerprint verified: webdriver=' + fpCheck.webdriver + ' | tz=' + fpCheck.timezone + ' | GPU=' + (fpCheck.webgl?.renderer || 'n/a'));
+return { ok: true, profile: profile.name, fingerprint: fpCheck, headersPreview: (headersText || '').slice(0, 300) };`,
+      '[]',
+      'Diagnostics',
+      now,
+      now,
+    );
+
+    db.prepare(
+      `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'Nuôi Profile Tự Nhiên (Đọc báo + Tìm Google)',
+      'Kịch bản visual step không cần code: mở Google, tìm tin tức, cuộn đọc tự nhiên.',
+      'steps',
+      '',
+      JSON.stringify(
+        [
+          { type: 'goto', url: 'https://vnexpress.net/', waitUntil: 'domcontentloaded' },
+          { type: 'wait', ms: 3000 },
+          { type: 'scroll', y: 650, steps: 4 },
+          { type: 'wait', ms: 4000 },
+          { type: 'scroll', y: 900, steps: 5 },
+          { type: 'extract_title' },
+        ],
+        null,
+        2,
+      ),
+      'Warmup',
+      now,
+      now,
+    );
+  }
+
+  dbInstance = db;
+  return db;
+}
+
+// --- Settings helpers ---
+export function getAllSettings(): Record<string, string> {
+  const rows = getDb().prepare(`SELECT key, value FROM settings`).all() as Array<{ key: string; value: string }>;
+  const out: Record<string, string> = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
+
+export function getSetting(key: string, fallback = ''): string {
+  const row = getDb().prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as { value: string } | undefined;
+  return row ? row.value : fallback;
+}
+
+export function setSetting(key: string, value: string): void {
+  getDb()
+    .prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+    .run(key, value);
+}
+
+// --- Groups CRUD ---
+export function listGroups(): Array<GroupRow & { profile_count: number }> {
+  return getDb()
+    .prepare(
+      `SELECT g.*, (SELECT COUNT(*) FROM profiles p WHERE p.group_id = g.id) AS profile_count
+       FROM groups g ORDER BY g.id ASC`,
+    )
+    .all() as Array<GroupRow & { profile_count: number }>;
+}
+
+export function createGroup(name: string, color = '#2563eb', description = ''): GroupRow {
+  const now = new Date().toISOString();
+  const res = getDb()
+    .prepare(`INSERT INTO groups (name, color, description, created_at) VALUES (?, ?, ?, ?)`)
+    .run(name.trim(), color, description.trim(), now);
+  return getDb().prepare(`SELECT * FROM groups WHERE id = ?`).get(Number(res.lastInsertRowid)) as GroupRow;
+}
+
+export function deleteGroup(id: number): boolean {
+  const res = getDb().prepare(`DELETE FROM groups WHERE id = ?`).run(id);
+  return Number(res.changes) > 0;
+}
+
+// --- Proxies CRUD ---
+export function listProxies(): ProxyRow[] {
+  return getDb().prepare(`SELECT * FROM proxies ORDER BY id DESC`).all() as ProxyRow[];
+}
+
+export function getProxy(id: number): ProxyRow | null {
+  return (getDb().prepare(`SELECT * FROM proxies WHERE id = ?`).get(id) as ProxyRow | undefined) || null;
+}
+
+export function createProxy(input: {
+  name?: string;
+  protocol?: 'http' | 'https' | 'socks5';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  change_ip_url?: string;
+}): ProxyRow {
+  const now = new Date().toISOString();
+  const proto = input.protocol === 'socks5' ? 'socks5' : input.protocol === 'https' ? 'https' : 'http';
+  const name = (input.name || `${proto.toUpperCase()} ${input.host}:${input.port}`).trim();
+  const res = getDb()
+    .prepare(
+      `INSERT INTO proxies (name, protocol, host, port, username, password, change_ip_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      name,
+      proto,
+      input.host.trim(),
+      Number(input.port),
+      (input.username || '').trim(),
+      (input.password || '').trim(),
+      (input.change_ip_url || '').trim(),
+      now,
+    );
+  return getProxy(Number(res.lastInsertRowid))!;
+}
+
+export function updateProxyHealth(
+  id: number,
+  data: { status: 'alive' | 'dead'; last_ip?: string; country?: string; latency_ms?: number },
+): void {
+  getDb()
+    .prepare(
+      `UPDATE proxies SET status = ?, last_ip = ?, country = ?, latency_ms = ?, last_checked_at = ? WHERE id = ?`,
+    )
+    .run(
+      data.status,
+      data.last_ip || '',
+      data.country || '',
+      Math.round(data.latency_ms || 0),
+      new Date().toISOString(),
+      id,
+    );
+}
+
+export function deleteProxy(id: number): boolean {
+  const res = getDb().prepare(`DELETE FROM proxies WHERE id = ?`).run(id);
+  return Number(res.changes) > 0;
+}
+
+// --- Profiles CRUD (UNLIMITED) ---
+export function listProfiles(filter?: { groupId?: number | null; search?: string }): Array<
+  ProfileRow & { group_name: string; group_color: string; proxy_label: string; proxy_status: string; cookies_count: number }
+> {
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+  if (filter?.groupId) {
+    clauses.push(`p.group_id = ?`);
+    params.push(filter.groupId);
+  }
+  if (filter?.search && filter.search.trim()) {
+    const q = `%${filter.search.trim()}%`;
+    clauses.push(`(p.name LIKE ? OR p.notes LIKE ? OR p.tags LIKE ? OR CAST(p.id AS TEXT) LIKE ?)`);
+    params.push(q, q, q, q);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return getDb()
+    .prepare(
+      `SELECT p.id, p.name, p.group_id, p.proxy_id, p.os, p.notes, p.tags, p.startup_url,
+              p.fingerprint_json, '[]' AS cookies_json, p.status, p.last_opened_at, p.created_at,
+              COALESCE(p.totp_secret, '') AS totp_secret,
+              COALESCE(json_array_length(CASE WHEN json_valid(p.cookies_json) THEN p.cookies_json ELSE '[]' END), 0) AS cookies_count,
+              COALESCE(g.name, 'Chưa phân nhóm') AS group_name,
+              COALESCE(g.color, '#64748b') AS group_color,
+              CASE WHEN pr.id IS NOT NULL THEN (UPPER(pr.protocol) || '://' || pr.host || ':' || pr.port) ELSE 'Direct (Mạng máy)' END AS proxy_label,
+              COALESCE(pr.status, 'direct') AS proxy_status
+       FROM profiles p
+       LEFT JOIN groups g ON g.id = p.group_id
+       LEFT JOIN proxies pr ON pr.id = p.proxy_id
+       ${where}
+       ORDER BY p.id DESC`,
+    )
+    .all(...params) as Array<
+    ProfileRow & { group_name: string; group_color: string; proxy_label: string; proxy_status: string; cookies_count: number }
+  >;
+}
+
+export function getProfile(id: number): ProfileRow | null {
+  return (getDb().prepare(`SELECT * FROM profiles WHERE id = ?`).get(id) as ProfileRow | undefined) || null;
+}
+
+export function createProfile(input: {
+  name: string;
+  group_id?: number | null;
+  proxy_id?: number | null;
+  os?: OsType;
+  notes?: string;
+  tags?: string;
+  startup_url?: string;
+  fingerprint?: Partial<FingerprintConfig>;
+  cookies_json?: string;
+}): ProfileRow {
+  const now = new Date().toISOString();
+  const os: OsType = input.os || 'windows';
+  const fp = generateFingerprint(os, input.fingerprint);
+  const startupUrl = (input.startup_url || getSetting('default_startup_url', 'https://whoer.net/')).trim();
+  const res = getDb()
+    .prepare(
+      `INSERT INTO profiles (name, group_id, proxy_id, os, notes, tags, startup_url, fingerprint_json, cookies_json, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?)`,
+    )
+    .run(
+      input.name.trim(),
+      input.group_id ?? null,
+      input.proxy_id ?? null,
+      os,
+      (input.notes || '').trim(),
+      (input.tags || '').trim(),
+      startupUrl,
+      JSON.stringify(fp),
+      input.cookies_json || '[]',
+      now,
+    );
+  return getProfile(Number(res.lastInsertRowid))!;
+}
+
+export function updateProfile(
+  id: number,
+  patch: Partial<{
+    name: string;
+    group_id: number | null;
+    proxy_id: number | null;
+    os: OsType;
+    notes: string;
+    tags: string;
+    startup_url: string;
+    fingerprint_json: string;
+    cookies_json: string;
+    status: 'stopped' | 'running';
+    last_opened_at: string;
+  }>,
+): ProfileRow | null {
+  const existing = getProfile(id);
+  if (!existing) return null;
+  const sets: string[] = [];
+  const vals: Array<string | number | null> = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    sets.push(`${k} = ?`);
+    vals.push(v as string | number | null);
+  }
+  if (sets.length === 0) return existing;
+  vals.push(id);
+  getDb()
+    .prepare(`UPDATE profiles SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...vals);
+  return getProfile(id);
+}
+
+export function deleteProfile(id: number): boolean {
+  const res = getDb().prepare(`DELETE FROM profiles WHERE id = ?`).run(id);
+  return Number(res.changes) > 0;
+}
+
+// --- Workflows CRUD ---
+export function listWorkflows(): WorkflowRow[] {
+  return getDb().prepare(`SELECT * FROM workflows ORDER BY updated_at DESC, id DESC`).all() as WorkflowRow[];
+}
+
+export function getWorkflow(id: number): WorkflowRow | null {
+  return (getDb().prepare(`SELECT * FROM workflows WHERE id = ?`).get(id) as WorkflowRow | undefined) || null;
+}
+
+export function createWorkflow(input: {
+  name: string;
+  description?: string;
+  mode?: 'code' | 'steps';
+  code?: string;
+  steps_json?: string;
+  category?: string;
+}): WorkflowRow {
+  const now = new Date().toISOString();
+  const res = getDb()
+    .prepare(
+      `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.name.trim(),
+      (input.description || '').trim(),
+      input.mode === 'steps' ? 'steps' : 'code',
+      input.code || '',
+      input.steps_json || '[]',
+      (input.category || 'General').trim(),
+      now,
+      now,
+    );
+  return getWorkflow(Number(res.lastInsertRowid))!;
+}
+
+export function updateWorkflow(
+  id: number,
+  patch: Partial<{ name: string; description: string; mode: 'code' | 'steps'; code: string; steps_json: string; category: string }>,
+): WorkflowRow | null {
+  const existing = getWorkflow(id);
+  if (!existing) return null;
+  const sets: string[] = ['updated_at = ?'];
+  const vals: Array<string | number> = [new Date().toISOString()];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    sets.push(`${k} = ?`);
+    vals.push(v);
+  }
+  vals.push(id);
+  getDb()
+    .prepare(`UPDATE workflows SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...vals);
+  return getWorkflow(id);
+}
+
+export function deleteWorkflow(id: number): boolean {
+  const res = getDb().prepare(`DELETE FROM workflows WHERE id = ?`).run(id);
+  return Number(res.changes) > 0;
+}
+
+// --- Workflow Runs ---
+export function createWorkflowRun(input: {
+  workflow_id: number | null;
+  workflow_name: string;
+  profile_id: number;
+  profile_name: string;
+}): WorkflowRunRow {
+  const now = new Date().toISOString();
+  const res = getDb()
+    .prepare(
+      `INSERT INTO workflow_runs (workflow_id, workflow_name, profile_id, profile_name, status, logs, started_at)
+       VALUES (?, ?, ?, ?, 'running', '', ?)`,
+    )
+    .run(input.workflow_id, input.workflow_name, input.profile_id, input.profile_name, now);
+  return getDb().prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(Number(res.lastInsertRowid)) as WorkflowRunRow;
+}
+
+export function finishWorkflowRun(
+  id: number,
+  status: 'success' | 'failed' | 'stopped',
+  logs: string,
+  result: unknown,
+  durationMs: number,
+): void {
+  getDb()
+    .prepare(`UPDATE workflow_runs SET status = ?, logs = ?, result_json = ?, finished_at = ?, duration_ms = ? WHERE id = ?`)
+    .run(status, logs, JSON.stringify(result ?? {}), new Date().toISOString(), Math.round(durationMs), id);
+}
+
+export function listWorkflowRuns(limit = 50): WorkflowRunRow[] {
+  return getDb()
+    .prepare(`SELECT * FROM workflow_runs ORDER BY id DESC LIMIT ?`)
+    .all(limit) as WorkflowRunRow[];
+}
+
+// --- Schedules ---
+export function listSchedules(): Array<ScheduleRow & { workflow_name: string }> {
+  return getDb()
+    .prepare(
+      `SELECT s.*, COALESCE(w.name, 'Deleted') AS workflow_name
+       FROM schedules s
+       LEFT JOIN workflows w ON w.id = s.workflow_id
+       ORDER BY s.id DESC`,
+    )
+    .all() as Array<ScheduleRow & { workflow_name: string }>;
+}
+
+export function createSchedule(input: {
+  name: string;
+  workflow_id: number;
+  profile_ids: number[];
+  interval_minutes: number;
+  threads?: number;
+}): ScheduleRow {
+  const now = new Date();
+  const nextRun = new Date(now.getTime() + Math.max(1, input.interval_minutes) * 60_000);
+  const res = getDb()
+    .prepare(
+      `INSERT INTO schedules (name, workflow_id, profile_ids_json, interval_minutes, threads, enabled, next_run_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+    )
+    .run(
+      input.name.trim(),
+      input.workflow_id,
+      JSON.stringify(input.profile_ids),
+      Math.max(1, Number(input.interval_minutes || 60)),
+      Math.max(1, Number(input.threads || 3)),
+      nextRun.toISOString(),
+      now.toISOString(),
+    );
+  return getDb().prepare(`SELECT * FROM schedules WHERE id = ?`).get(Number(res.lastInsertRowid)) as ScheduleRow;
+}
+
+export function updateSchedule(id: number, patch: Partial<{ enabled: number; last_run_at: string; next_run_at: string }>): void {
+  const sets: string[] = [];
+  const vals: Array<string | number> = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    sets.push(`${k} = ?`);
+    vals.push(v);
+  }
+  if (sets.length === 0) return;
+  vals.push(id);
+  getDb()
+    .prepare(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...vals);
+}
+
+export function deleteSchedule(id: number): boolean {
+  const res = getDb().prepare(`DELETE FROM schedules WHERE id = ?`).run(id);
+  return Number(res.changes) > 0;
+}

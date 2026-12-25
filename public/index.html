@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DannyBrowser Studio v2.0 — Anti-Detect Browser & AI Automation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">DB</div>
+        <div class="brand-meta">
+          <div class="brand-title">DannyBrowser <span style="font-size:11px;color:#60a5fa;font-weight:600">v2.0</span></div>
+          <div class="brand-sub"><span class="badge-unlimited">UNLIMITED • RUST NATIVE</span></div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="profiles">
+          <svg class="nav-svg" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <span>Quản lý Profile</span><span class="nav-count" id="navCountProfiles">0</span>
+        </button>
+        <button class="nav-item" data-tab="monitor">
+          <svg class="nav-svg" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span>Live Monitor & SEO</span><span class="nav-count" id="navCountRunning">0</span>
+        </button>
+        <button class="nav-item" data-tab="proxies">
+          <svg class="nav-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>Quản lý Proxy</span><span class="nav-count" id="navCountProxies">0</span>
+        </button>
+        <button class="nav-item" data-tab="groups">
+          <svg class="nav-svg" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Nhóm Profile</span><span class="nav-count" id="navCountGroups">0</span>
+        </button>
+        <button class="nav-item" data-tab="extensions">
+          <svg class="nav-svg" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+          <span>Extensions</span><span class="nav-count" id="navCountExtensions">0</span>
+        </button>
+        <button class="nav-item" data-tab="totp">
+          <svg class="nav-svg" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>2FA / TOTP Vault</span><span class="nav-count" id="navCountTotp">0</span>
+        </button>
+
+        <div class="nav-divider">NHÂN & ĐỒNG BỘ</div>
+        <button class="nav-item" data-tab="kernels">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <span>Nhân & Vân Tay</span><span class="pill-live" id="navKernelPill">141</span>
+        </button>
+
+        <div class="nav-divider">AI & TỰ ĐỘNG HÓA</div>
+        <button class="nav-item" data-tab="workflows">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>AI Workflow Studio</span><span class="nav-count" id="navCountWorkflows">0</span>
+        </button>
+        <button class="nav-item" data-tab="schedules">
+          <svg class="nav-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Lập lịch tự động</span>
+        </button>
+        <button class="nav-item" data-tab="telegram">
+          <svg class="nav-svg" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          <span>Telegram Bot (1:1)</span><span class="pill-live" id="navTgPill">OFF</span>
+        </button>
+        <button class="nav-item" data-tab="mcp">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <span>AI Coding & MCP</span><span class="pill-live">19</span>
+        </button>
+        <div class="nav-divider">HỆ THỐNG</div>
+        <button class="nav-item" data-tab="settings">
+          <svg class="nav-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Cài đặt</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-card">
+          <div class="status-row">
+            <span class="dot-green"></span>
+            <span class="status-label">Engine & MCP Online</span>
+          </div>
+          <div class="status-url" id="sidebarMcpUrl">127.0.0.1:45454/mcp</div>
+          <div class="status-running">Đang mở: <strong id="sidebarRunning">0</strong> trình duyệt</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Quản lý Profile</h1>
+          <p id="pageSubtitle" class="page-sub">Không giới hạn profile • Nhân Anti-Detect Chromium tự cập nhật • Omni Live-Link</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-ghost" id="btnToggleTheme" title="Chuyển giao diện Sáng / Tối">Giao diện Sáng</button>
+          <button class="btn btn-secondary" id="btnBackupOmni" title="Đồng bộ 1:1 profile, proxy & cookies mới từ Omnilogin">Đồng bộ Omni</button>
+          <button class="btn btn-ghost" id="btnCloseAll" title="Đóng tất cả trình duyệt đang mở">Đóng toàn bộ</button>
+          <button class="btn btn-primary" id="btnQuickNewProfile">+ Tạo Profile mới</button>
+        </div>
+      </header>
+
+      <!-- TAB 1: PROFILES -->
+      <section class="tab-panel active" id="tab-profiles">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Tổng Profile</div>
+            <div class="kpi-val" id="kpiProfiles">0</div>
+            <div class="kpi-note">Không giới hạn</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Đang chạy</div>
+            <div class="kpi-val text-green" id="kpiRunning">0</div>
+            <div class="kpi-note">Phiên Chrome cô lập</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Kho Proxy</div>
+            <div class="kpi-val" id="kpiProxies">0</div>
+            <div class="kpi-note" id="kpiProxiesAlive">0 sống</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">AI Workflows</div>
+            <div class="kpi-val" id="kpiWorkflows">0</div>
+            <div class="kpi-note">Code JS + Visual Steps</div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input type="search" id="profileSearch" class="input" placeholder="Tìm theo tên, ID, tag, ghi chú..." />
+            <select id="profileGroupFilter" class="select">
+              <option value="">Tất cả nhóm</option>
+            </select>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn btn-secondary" id="btnBatchCreate">Tạo hàng loạt</button>
+            <button class="btn btn-success" id="btnBatchOpen">Mở đã chọn</button>
+            <button class="btn btn-danger-outline" id="btnBatchDelete">Xóa đã chọn</button>
+          </div>
+        </div>
+
+        <div class="card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:36px"><input type="checkbox" id="checkAllProfiles" /></th>
+                <th style="width:62px">ID</th>
+                <th>Tên Profile</th>
+                <th>Nhóm</th>
+                <th>Hệ điều hành / Vân tay</th>
+                <th>Proxy</th>
+                <th>Trạng thái</th>
+                <th style="text-align:right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="profilesTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 2: PROXIES -->
+      <section class="tab-panel" id="tab-proxies">
+        <div class="grid-2-uneven">
+          <div class="card">
+            <div class="card-head">
+              <h3>Nhập Proxy hàng loạt</h3>
+              <span class="hint">Hỗ trợ HTTP / HTTPS / SOCKS5 có mật khẩu (không hiện popup đăng nhập)</span>
+            </div>
+            <textarea id="bulkProxyInput" class="textarea mono" rows="6" placeholder="host:port:user:pass&#10;http://user:pass@host:port&#10;socks5://user:pass@host:port"></textarea>
+            <div class="row-actions" style="margin-top:10px">
+              <button class="btn btn-primary" id="btnImportProxies">Nhập vào kho Proxy</button>
+              <button class="btn btn-secondary" id="btnCheckAllProxies">Kiểm tra toàn bộ Proxy</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Thêm 1 Proxy (kèm URL xoay IP)</h3></div>
+            <div class="form-grid-2">
+              <div><label>Tên gợi nhớ</label><input id="prxName" class="input" placeholder="XXProxy Slot 1" /></div>
+              <div>
+                <label>Giao thức</label>
+                <select id="prxProto" class="select">
+                  <option value="http">HTTP</option>
+                  <option value="socks5">SOCKS5</option>
+                  <option value="https">HTTPS</option>
+                </select>
+              </div>
+              <div><label>Host / IP</label><input id="prxHost" class="input" placeholder="1.2.3.4" /></div>
+              <div><label>Port</label><input id="prxPort" class="input" type="number" placeholder="8080" /></div>
+              <div><label>Username</label><input id="prxUser" class="input" /></div>
+              <div><label>Password</label><input id="prxPass" class="input" type="password" /></div>
+            </div>
+            <div style="margin-top:8px">
+              <label>URL Xoay IP (tuỳ chọn)</label>
+              <input id="prxRotateUrl" class="input" placeholder="https://..." />
+            </div>
+            <div class="row-actions" style="margin-top:12px">
+              <button class="btn btn-primary" id="btnAddSingleProxy">+ Thêm Proxy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card table-wrap" style="margin-top:16px">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Tên</th>
+                <th>Địa chỉ Proxy</th>
+                <th>Trạng thái</th>
+                <th>IP Thoát / Quốc gia</th>
+                <th>Độ trễ</th>
+                <th style="text-align:right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="proxiesTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 3: GROUPS -->
+      <section class="tab-panel" id="tab-groups">
+        <div class="card" style="max-width:680px">
+          <div class="card-head"><h3>Tạo nhóm Profile mới</h3></div>
+          <div class="form-inline">
+            <input id="grpName" class="input" placeholder="Tên nhóm (vd: Facebook Ads, SEO Derma, TikTok...)" />
+            <input id="grpColor" type="color" value="#2563eb" class="color-input" />
+            <input id="grpDesc" class="input" placeholder="Mô tả ngắn" />
+            <button class="btn btn-primary" id="btnCreateGroup">+ Tạo nhóm</button>
+          </div>
+        </div>
+        <div class="groups-grid" id="groupsGrid" style="margin-top:16px"></div>
+      </section>
+
+      <!-- TAB 4: AI WORKFLOW STUDIO -->
+      <section class="tab-panel" id="tab-workflows">
+        <div class="ai-bar card">
+          <div class="ai-bar-head">
+            <span class="ai-badge">AI WORKFLOW GENERATOR</span>
+            <span class="hint">Mô tả việc cần làm bằng tiếng Việt — DeepSeek sẽ tự viết kịch bản chạy ngay</span>
+          </div>
+          <div class="ai-bar-row">
+            <input id="aiWfPrompt" class="input" placeholder="VD: Mở Google tìm 'kem trị mụn', bấm vào trang đầu tiên, cuộn đọc 30 giây rồi trích xuất tiêu đề..." />
+            <select id="aiWfMode" class="select" style="width:150px">
+              <option value="code">Code JS (Playwright)</option>
+              <option value="steps">Visual Steps JSON</option>
+            </select>
+            <button class="btn btn-primary" id="btnAiGenerate">Tạo bằng AI</button>
+          </div>
+        </div>
+
+        <div class="workflow-layout" style="margin-top:16px">
+          <!-- Left: Workflow List -->
+          <div class="card wf-list-col">
+            <div class="card-head">
+              <h3>Danh sách Kịch bản</h3>
+              <button class="btn btn-sm btn-secondary" id="btnNewWorkflow">+ Mới</button>
+            </div>
+            <div id="workflowList" class="wf-list"></div>
+          </div>
+
+          <!-- Right: Editor + Multi-thread Runner -->
+          <div class="wf-editor-col">
+            <div class="card">
+              <div class="form-grid-3">
+                <div><label>Tên kịch bản</label><input id="wfName" class="input" placeholder="Tên kịch bản..." /></div>
+                <div>
+                  <label>Chế độ</label>
+                  <select id="wfMode" class="select">
+                    <option value="code">JavaScript (Playwright)</option>
+                    <option value="steps">Visual Steps (JSON)</option>
+                  </select>
+                </div>
+                <div><label>Danh mục</label><input id="wfCategory" class="input" value="General" /></div>
+              </div>
+              <div style="margin-top:8px">
+                <label>Mô tả</label>
+                <input id="wfDesc" class="input" placeholder="Mô tả chức năng của kịch bản..." />
+              </div>
+              <div style="margin-top:10px">
+                <label id="wfCodeLabel">Mã kịch bản (có sẵn: <code>page, context, profile, params, log(), sleep()</code>)</label>
+                <textarea id="wfCode" class="code-editor mono" rows="13" spellcheck="false"></textarea>
+              </div>
+              <div class="row-actions between" style="margin-top:12px">
+                <div class="row-actions">
+                  <button class="btn btn-primary" id="btnSaveWorkflow">Lưu kịch bản</button>
+                  <button class="btn btn-danger-outline" id="btnDeleteWorkflow">Xóa</button>
+                </div>
+                <div class="row-actions">
+                  <select id="wfRunTarget" class="select" style="width:200px">
+                    <option value="selected">Profile đã tick ở Tab Profile</option>
+                    <option value="all">Toàn bộ Profile</option>
+                  </select>
+                  <input id="wfThreads" type="number" class="input" value="3" min="1" max="20" style="width:76px" title="Số luồng song song" />
+                  <select id="wfWindowMode" class="select" style="width:120px">
+                    <option value="tile">Xếp lưới</option>
+                    <option value="hidden">Chạy ẩn</option>
+                    <option value="normal">Thường</option>
+                  </select>
+                  <button class="btn btn-success" id="btnRunWorkflowBatch">▶ Chạy đa luồng</button>
+                  <button class="btn btn-danger" id="btnStopWorkflowBatch">■ Dừng</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-top:14px">
+              <div class="card-head">
+                <h3>Terminal Log Realtime <span id="batchProgressPill" class="pill-muted">Sẵn sàng</span></h3>
+                <button class="btn btn-sm btn-ghost" id="btnClearConsole">Xóa log</button>
+              </div>
+              <pre id="liveConsole" class="console mono">Sẵn sàng nhận lệnh chạy workflow...</pre>
+            </div>
+
+            <div class="card table-wrap" style="margin-top:14px">
+              <div class="card-head"><h3>Lịch sử chạy gần đây</h3></div>
+              <table class="data-table">
+                <thead>
+                  <tr><th>ID</th><th>Kịch bản</th><th>Profile</th><th>Trạng thái</th><th>Thời gian</th><th>Bắt đầu</th></tr>
+                </thead>
+                <tbody id="runsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SCHEDULER -->
+      <section class="tab-panel" id="tab-schedules">
+        <div class="card">
+          <div class="card-head"><h3>Tạo lịch chạy tự động định kỳ</h3></div>
+          <div class="form-grid-4">
+            <div><label>Tên lịch</label><input id="schName" class="input" placeholder="Chạy nuôi profile mỗi 2h" /></div>
+            <div><label>Kịch bản Workflow</label><select id="schWorkflow" class="select"></select></div>
+            <div><label>Chu kỳ lặp (phút)</label><input id="schInterval" type="number" class="input" value="60" min="5" /></div>
+            <div><label>Số luồng</label><input id="schThreads" type="number" class="input" value="3" min="1" max="20" /></div>
+          </div>
+          <div style="margin-top:10px">
+            <label>Danh sách ID Profile (ngăn cách dấu phẩy, để trống = dùng tất cả profile hiện có)</label>
+            <input id="schProfileIds" class="input" placeholder="1, 2, 3" />
+          </div>
+          <div class="row-actions" style="margin-top:12px">
+            <button class="btn btn-primary" id="btnCreateSchedule">+ Tạo lịch tự động</button>
+          </div>
+        </div>
+
+        <div class="card table-wrap" style="margin-top:16px">
+          <table class="data-table">
+            <thead>
+              <tr><th>Tên lịch</th><th>Workflow</th><th>Profiles</th><th>Chu kỳ</th><th>Lần chạy tiếp</th><th>Trạng thái</th><th style="text-align:right">Thao tác</th></tr>
+            </thead>
+            <tbody id="schedulesTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 5B: TELEGRAM BOT 1:1 CONTROLLER -->
+      <section class="tab-panel" id="tab-telegram">
+        <div class="grid-2-uneven">
+          <div class="card">
+            <div class="card-head">
+              <h3>Điều khiển Telegram Bot (1:1 Logic Derma &amp; Pharma)</h3>
+              <span class="tag-pill st-stopped" id="tgStatusPill">Đang tắt</span>
+            </div>
+            <p class="hint" style="margin-bottom:12px">
+              Dán <strong>Bot Token</strong> riêng (tạo nhanh qua <code>@BotFather</code> để chạy song song không xung đột <code>409</code> với bot C:\Codex cũ) rồi bấm <strong>Bật Bot Telegram</strong>. Menu Telegram sẽ tự gửi ngay đủ các nút Bơm Traffic 37-66, Đánh giá Derma/Pharma Mới Về (DeepSeek AI), Bơm Map, Backup Omnilogin!
+            </p>
+            <div class="form-stack">
+              <div>
+                <label>Telegram Bot Token</label>
+                <input id="tgToken" class="input mono" type="password" placeholder="123456789:AAH..." />
+              </div>
+              <div>
+                <label>Chat ID được phép điều khiển (tự điền từ C:\Codex\.env)</label>
+                <input id="tgChatId" class="input mono" placeholder="VD: 1234567890" />
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-success" id="btnStartTg">▶ Bật Bot Telegram</button>
+                <button class="btn btn-danger" id="btnStopTg">■ Tắt Bot Telegram</button>
+              </div>
+              <div id="tgErrorBox" class="hint" style="color:#dc2626"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Chạy thử 1:1 trực tiếp ngay tại đây (Không cần Omnilogin)</h3></div>
+            <p class="hint" style="margin-bottom:12px">
+              Bấm để chạy test ngay 1 kịch bản gốc từ <code>C:\Codex\exports\</code> trên <strong>Profile đã backup từ Omnilogin</strong> bên trong DannyBrowser:
+            </p>
+            <div class="form-stack">
+              <div>
+                <label>Chọn Profile để chạy thử</label>
+                <select id="codexTestProfile" class="select"></select>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-primary" onclick="window.runCodexQuick('khaihoan-derma-rank-qa.js')">🚀 Test Bơm Traffic Derma+Pharma</button>
+                <button class="btn btn-secondary" onclick="window.runCodexQuick('index-url-khaihoanderma.js')">⭐ Test Đánh giá Derma</button>
+                <button class="btn btn-secondary" onclick="window.runCodexQuick('index-url-khaihoanpharma.js')">💊 Test Đánh giá Pharma</button>
+              </div>
+              <pre id="codexTestOut" class="console mono" style="max-height:170px">Sẵn sàng chạy test 1:1...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: AI CODING & MCP SERVER -->
+      <section class="tab-panel" id="tab-mcp">
+        <div class="grid-2-uneven">
+          <div class="card">
+            <div class="card-head">
+              <h3>Kết nối AI Agent qua MCP Server</h3>
+              <span class="pill-live">Streamable HTTP JSON-RPC 2.0</span>
+            </div>
+            <p class="hint" style="margin-bottom:10px">
+              Dán cấu hình dưới vào <code>mcp_config.json</code> của <strong>Antigravity / Claude / Cursor</strong> để AI điều khiển trực tiếp toàn bộ trình duyệt, tạo profile không giới hạn, lấy DOM và chạy workflow:
+            </p>
+            <pre id="mcpSnippet" class="code-box mono"></pre>
+            <div class="row-actions" style="margin-top:10px">
+              <button class="btn btn-primary" id="btnCopyMcpConfig">Sao chép cấu hình MCP</button>
+              <button class="btn btn-secondary" id="btnTestMcp">Test kết nối MCP trực tiếp</button>
+            </div>
+            <pre id="mcpTestOut" class="console mono" style="margin-top:12px;max-height:180px">Bấm "Test kết nối MCP trực tiếp" để kiểm tra phản hồi live...</pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Local REST API (cho Bot / Script bên ngoài)</h3></div>
+            <div class="api-list mono">
+              <div><span class="m-get">GET</span> /api/profiles — Danh sách toàn bộ profile</div>
+              <div><span class="m-post">POST</span> /api/profiles — Tạo 1 hoặc hàng loạt profile</div>
+              <div><span class="m-post">POST</span> /api/profiles/:id/open — Mở Chrome, trả về cdpPort &amp; wsEndpoint</div>
+              <div><span class="m-post">POST</span> /api/profiles/:id/close — Đóng Chrome &amp; lưu cookies</div>
+              <div><span class="m-get">GET</span> /api/profiles/:id/dom — Lấy cấu trúc DOM tương tác</div>
+              <div><span class="m-post">POST</span> /api/workflows/run-batch — Chạy đa luồng workflow</div>
+              <div><span class="m-post">POST</span> /mcp — Cổng MCP chuẩn cho AI Agent</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><h3>Danh sách 19 MCP Tools tích hợp sẵn</h3></div>
+          <div id="mcpToolsGrid" class="tools-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB: LIVE MONITOR & SEO -->
+      <section class="tab-panel" id="tab-monitor">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Trình duyệt đang chạy</div>
+            <div class="kpi-val text-green" id="monRunningCount">0</div>
+            <div class="kpi-note" id="monPumpState">Trạng thái luồng</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Trang Derma đã xem</div>
+            <div class="kpi-val" id="monDermaPages">0</div>
+            <div class="kpi-note" id="monDermaHits">0 trúng SERP Google</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Trang Pharma đã xem</div>
+            <div class="kpi-val" id="monPharmaPages">0</div>
+            <div class="kpi-note" id="monPharmaHits">0 trúng SERP Google</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Profile đã báo cáo</div>
+            <div class="kpi-val" id="monProfilesReported">0</div>
+            <div class="kpi-note">Tự làm mới mỗi 2.5 giây</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head">
+            <h3>Màn hình trực tiếp các Profile đang chạy</h3>
+            <button class="btn btn-sm btn-secondary" id="btnRefreshMonitor">Làm mới khung hình</button>
+          </div>
+          <div id="liveScreensGrid" class="screen-grid">
+            <div class="hint">Chưa có profile nào đang mở. Bấm Mở ở tab Profile hoặc chạy bơm từ Telegram để theo dõi trực tiếp tại đây.</div>
+          </div>
+        </div>
+
+        <div class="card table-wrap">
+          <div class="card-head"><h3>Thống kê SEO & Lưu lượng gần nhất (Derma & Pharma)</h3></div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Profile</th>
+                <th>Derma (Kênh • Rank • Trang)</th>
+                <th>Từ khóa Derma</th>
+                <th>Pharma (Kênh • Rank • Trang)</th>
+                <th>Từ khóa Pharma</th>
+                <th>Cập nhật</th>
+              </tr>
+            </thead>
+            <tbody id="monTrafficTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB: EXTENSIONS -->
+      <section class="tab-panel" id="tab-extensions">
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head"><h3>Thêm Extension (Thư mục đã giải nén có manifest.json)</h3></div>
+          <div class="form-grid-3">
+            <div><label>Đường dẫn thư mục Extension *</label><input id="extPath" class="input mono" placeholder="C:\Extensions\my-extension" /></div>
+            <div><label>Tên hiển thị (tuỳ chọn)</label><input id="extName" class="input" placeholder="Tự đọc từ manifest.json" /></div>
+            <div>
+              <label>Phạm vi áp dụng</label>
+              <select id="extScope" class="select">
+                <option value="all">Toàn bộ Profile</option>
+                <option value="selected">Chỉ các Profile chọn</option>
+              </select>
+            </div>
+          </div>
+          <div class="row-actions" style="margin-top:10px">
+            <input id="extProfileIds" class="input mono" style="max-width:340px" placeholder="ID Profile (vd: 37,38,39 — nếu chọn phạm vi riêng)" />
+            <button class="btn btn-primary" id="btnAddExtension">+ Cài Extension</button>
+          </div>
+        </div>
+        <div class="card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Tên Extension</th><th>Phiên bản</th><th>Đường dẫn</th><th>Phạm vi</th><th>Trạng thái</th><th style="text-align:right">Thao tác</th></tr>
+            </thead>
+            <tbody id="extensionsTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB: 2FA / TOTP VAULT -->
+      <section class="tab-panel" id="tab-totp">
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head"><h3>Thêm khóa bảo mật 2FA (Google Authenticator / TOTP Base32)</h3></div>
+          <div class="form-grid-4">
+            <div><label>Nhãn *</label><input id="totpLabel" class="input" placeholder="VD: Gmail Profile 37" /></div>
+            <div><label>Tài khoản / Email</label><input id="totpAccount" class="input" placeholder="vyle190294@gmail.com" /></div>
+            <div><label>Secret Key (Base32) *</label><input id="totpSecret" class="input mono" placeholder="JBSWY3DPEHPK3PXP" /></div>
+            <div><label>Gắn Profile ID</label><input id="totpProfileId" class="input mono" type="number" placeholder="37" /></div>
+          </div>
+          <div style="margin-top:10px"><button class="btn btn-primary" id="btnAddTotp">+ Lưu khoá 2FA</button></div>
+        </div>
+        <div id="totpGrid" class="totp-grid"></div>
+      </section>
+
+      <!-- TAB: BROWSER KERNELS, FINGERPRINT UPDATER & OMNI LIVE-LINK -->
+      <section class="tab-panel" id="tab-kernels">
+        <div class="grid-2-uneven" style="margin-bottom:16px">
+          <div class="card">
+            <div class="card-head">
+              <h3>Nhân Trình Duyệt & Cập Nhật Vân Tay</h3>
+              <span class="tag-pill st-running" id="kernelActiveBadge">Chromium 141</span>
+            </div>
+            <div class="form-stack">
+              <div class="hint">Đường dẫn nhân đang chạy: <code class="mono" id="kernelActivePath">—</code></div>
+              <div class="hint">Bản mới nhất Online: <strong id="kernelOnlineLatest">Chưa kiểm tra</strong></div>
+              <div class="row-actions">
+                <button class="btn btn-secondary" id="btnCheckKernelOnline">Kiểm tra bản mới Online</button>
+                <button class="btn btn-primary" id="btnInstallLatestKernel">Tải & Cài Chromium mới nhất</button>
+                <button class="btn btn-success" id="btnSyncAllFingerprints">Đồng bộ vân tay 30 Profile</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Omni Live-Link (Đồng bộ tự động từ Omnilogin)</h3>
+              <span class="tag-pill st-unknown" id="omniLinkStatePill">Đang kiểm tra</span>
+            </div>
+            <div class="form-stack">
+              <div class="hint" id="omniLinkSummary">Sẵn sàng nhận cập nhật profile/proxy/cookie mới từ Omnilogin mà không phá phiên hiện có.</div>
+              <div class="row-actions">
+                <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+                  <input type="checkbox" id="chkOmniAutoSync" checked /> Tự động kiểm tra mỗi
+                </label>
+                <select id="selOmniInterval" class="select" style="width:110px">
+                  <option value="5">5 phút</option>
+                  <option value="15" selected>15 phút</option>
+                  <option value="30">30 phút</option>
+                  <option value="60">60 phút</option>
+                </select>
+                <button class="btn btn-sm btn-secondary" id="btnSaveOmniLink">Lưu</button>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-primary" id="btnOmniSyncNow">Đồng bộ mới từ Omni</button>
+                <button class="btn btn-secondary" id="btnOmniSyncCookies">Đồng bộ lại Cookies (An toàn)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card table-wrap">
+          <div class="card-head"><h3>Danh sách nhân trình duyệt Anti-Detect sẵn có trên máy</h3></div>
+          <table class="data-table">
+            <thead>
+              <tr><th>Nhân Trình Duyệt</th><th>Phiên bản</th><th>Nguồn</th><th>Đường dẫn</th><th style="text-align:right">Thao tác</th></tr>
+            </thead>
+            <tbody id="kernelsTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 7: SETTINGS -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="card" style="max-width:720px">
+          <div class="card-head"><h3>Cấu hình hệ thống DannyBrowser Studio</h3></div>
+          <div class="form-stack">
+            <div>
+              <label>Đường dẫn trình duyệt Chrome / Chromium (.exe)</label>
+              <input id="setChromePath" class="input mono" />
+            </div>
+            <div>
+              <label>Chế độ cửa sổ mặc định khi mở Profile</label>
+              <select id="setWindowMode" class="select">
+                <option value="tile">Tự động xếp lưới (Tile Grid — dễ quan sát)</option>
+                <option value="normal">Cửa sổ tiêu chuẩn (1280×820)</option>
+                <option value="hidden">Chạy ẩn nền (Không hiện popup đè màn hình)</option>
+              </select>
+            </div>
+            <div>
+              <label>Trang mở mặc định khi bật Profile thủ công</label>
+              <input id="setStartupUrl" class="input" placeholder="https://whoer.net/" />
+            </div>
+            <div>
+              <label>DeepSeek API Key (dùng cho AI tạo kịch bản Workflow)</label>
+              <input id="setDeepseekKey" class="input mono" type="password" placeholder="sk-... (để trống nếu muốn tự dùng key từ C:\Codex\.env)" />
+            </div>
+            <div>
+              <button class="btn btn-primary" id="btnSaveSettings">Lưu cài đặt</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: CREATE / EDIT PROFILE -->
+  <div class="modal-backdrop" id="profileModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalProfileTitle">Tạo Profile mới</h3>
+        <button class="btn-icon" id="closeProfileModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="pmId" />
+        <div class="form-grid-2">
+          <div><label>Tên Profile *</label><input id="pmName" class="input" placeholder="VD: Shop US 01" /></div>
+          <div id="pmCountWrap" style="display:none"><label>Số lượng tạo hàng loạt (không giới hạn)</label><input id="pmCount" type="number" class="input" value="10" min="1" max="500" /></div>
+          <div>
+            <label>Hệ điều hành (Vân tay)</label>
+            <select id="pmOs" class="select">
+              <option value="windows">Windows 11 (Desktop)</option>
+              <option value="macos">macOS Sonoma (Apple Silicon)</option>
+              <option value="android">Android 14 (Mobile)</option>
+              <option value="ios">iPhone iOS 17 (Mobile)</option>
+              <option value="linux">Linux Desktop</option>
+              <option value="random">Ngẫu nhiên (chỉ khi tạo hàng loạt)</option>
+            </select>
+          </div>
+          <div><label>Nhóm Profile</label><select id="pmGroup" class="select"></select></div>
+          <div><label>Proxy gán riêng</label><select id="pmProxy" class="select"></select></div>
+          <div><label>URL khởi động</label><input id="pmStartupUrl" class="input" placeholder="https://whoer.net/" /></div>
+        </div>
+        <div style="margin-top:10px">
+          <label>Ghi chú / Tags</label>
+          <input id="pmNotes" class="input" placeholder="Ghi chú tài khoản, mục đích sử dụng..." />
+        </div>
+        <div class="fp-box" id="pmFpBox">
+          <div class="fp-box-head">
+            <span>Xem trước Vân tay chống phát hiện (Fingerprint)</span>
+            <button class="btn btn-sm btn-secondary" type="button" id="btnRandomFp">Đổi vân tay ngẫu nhiên</button>
+          </div>
+          <div id="pmFpPreview" class="fp-preview mono"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="cancelProfileModal">Hủy</button>
+        <button class="btn btn-primary" id="saveProfileModal">Lưu Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: COOKIES -->
+  <div class="modal-backdrop" id="cookiesModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Quản lý Cookies — <span id="cmProfileName"></span></h3>
+        <button class="btn-icon" id="closeCookiesModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="cmProfileId" />
+        <label>Cookies JSON (dán mảng JSON cookies để nhập, hoặc copy để xuất)</label>
+        <textarea id="cmCookiesJson" class="textarea mono" rows="12"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="cancelCookiesModal">Đóng</button>
+        <button class="btn btn-primary" id="saveCookiesModal">Lưu & Nạp Cookies</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

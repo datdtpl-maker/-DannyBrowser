@@ -1,0 +1,21 @@
+{
+  "name": "danny-browser",
+  "version": "1.0.0",
+  "description": "Unlimited Anti-Detect Browser Manager, Fingerprint Engine, Proxy Tunnel & AI MCP Workflow Platform",
+  "type": "module",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "test:e2e": "node dist/verify-e2e.js"
+  },
+  "dependencies": {
+    "playwright-core": "^1.52.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}

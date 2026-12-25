@@ -1,0 +1,35 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Runtime data, user profiles, cookies & SQLite DBs (NEVER push to GitHub)
+data/
+logs/
+backup-disabled/
+
+# Local browser engines & portable build toolchains
+browser/
+tools/
+
+# Node & TypeScript build outputs
+node_modules/
+dist/
+
+# Rust / Tauri build artifacts & compiled binaries
+src-tauri/target/
+src-tauri/gen/
+src-installer/target/
+release/
+*.exe
+*.dll
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS files
+.DS_Store
+Thumbs.db
+*.log
