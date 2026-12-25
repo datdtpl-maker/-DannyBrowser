@@ -21,6 +21,56 @@ function appendPumpLog(line: string): void {
   } catch {}
 }
 
+const AUTO_HEAL_ALERT_PATH = join(APP_ROOT, 'logs', 'auto-heal-alert.json');
+
+type AutoHealAlert = {
+  incidentId: string;
+  status: 'OPEN' | 'RESOLVED';
+  createdAt: string;
+  resolvedAt?: string;
+  resolutionSummary?: string;
+  reason: string;
+  round: number;
+  completed: number;
+  total: number;
+  okCount: number;
+  failCount: number;
+  consecutiveFails: number;
+  recentErrors: string[];
+  pumpLogTail: string[];
+  ramFreeGB: number;
+  resumeConfig: { poolMode: 'all' | 'live_only'; threads: number };
+};
+
+function readAutoHealAlert(): AutoHealAlert | null {
+  try {
+    if (!existsSync(AUTO_HEAL_ALERT_PATH)) return null;
+    return JSON.parse(readFileSync(AUTO_HEAL_ALERT_PATH, 'utf8')) as AutoHealAlert;
+  } catch {
+    return null;
+  }
+}
+
+function writeAutoHealAlert(alert: AutoHealAlert): void {
+  try {
+    mkdirSync(join(APP_ROOT, 'logs'), { recursive: true });
+    writeFileSync(AUTO_HEAL_ALERT_PATH, JSON.stringify(alert, null, 2), 'utf8');
+  } catch {}
+}
+
+function readPumpLogTail(maxLines = 25): string[] {
+  try {
+    const p = join(APP_ROOT, 'logs', 'pump.log');
+    if (!existsSync(p)) return [];
+    const lines = readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean);
+    return lines.slice(-maxLines);
+  } catch {
+    return [];
+  }
+}
+
+let lastProgressAtMs = 0;
+
 function readCodexEnvValue(key: string): string {
   for (const p of [join(APP_ROOT, '.env'), 'C:\\Codex\\.env']) {
     if (!existsSync(p)) continue;
@@ -307,6 +357,10 @@ async function runTrafficLoopFromTelegram(
   tgState.pumpActive = true;
   tgState.abortRequested = false;
   tgState.round = 0;
+  lastProgressAtMs = Date.now();
+  if (poolMode === 'all' || poolMode === 'live_only') {
+    setSetting('auto_heal_last_pump', JSON.stringify({ poolMode, threads, updatedAt: new Date().toISOString() }));
+  }
   tgState.pumpLabel =
     poolMode === 'live_only'
       ? `Bơm Core SEO Acc Google Live (${threads} luồng)`
@@ -444,6 +498,8 @@ async function runTrafficLoopFromTelegram(
       let eeatVisited = 0;
       let breadcrumbClicks = 0;
       let lastFailNote = '';
+      let consecutiveFails = 0;
+      let autoGuardTriggered = false;
       let retriedOk = 0;
       let sysChromeRescued = 0;
       let lastEditAt = 0;
@@ -560,6 +616,7 @@ async function runTrafficLoopFromTelegram(
           if (tgState.abortRequested) break;
 
           tgState.completed++;
+          lastProgressAtMs = Date.now();
           const out = res.output || {};
           const d = out.derma || {};
           const p = out.pharma || {};
@@ -572,6 +629,7 @@ async function runTrafficLoopFromTelegram(
 
           if (res.ok) {
             okCount++;
+            consecutiveFails = 0;
             if (wasRetried) retriedOk++;
             if (usedSysChrome) sysChromeRescued++;
             if (usedOvr.mode === 'proxy') proxyOk++;
@@ -602,10 +660,54 @@ async function runTrafficLoopFromTelegram(
             );
           } else {
             failCount++;
+            consecutiveFails++;
             const shortErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 95);
             lastFailNote = `#${pid}(${slotTag}): ${shortErr}`;
             failedSummary.push(lastFailNote);
             appendPumpLog(`[R${tgState.round}] #${pid} (${slotTag}) FAIL ${Math.round(res.elapsedMs / 1000)}s | err=${shortErr}`);
+
+            // AUTO-GUARD CIRCUIT BREAKER: on repeated real failures (>=3 consecutive OR >=5 fails with >=30% fail rate),
+            // pause cleanly, write structured auto-heal-alert.json for Agent Danny Watchdog, and notify Danny on Telegram!
+            const failRate = tgState.completed >= 6 ? failCount / tgState.completed : 0;
+            if (!autoGuardTriggered && !tgState.abortRequested && (consecutiveFails >= 3 || (failCount >= 5 && failRate >= 0.3))) {
+              autoGuardTriggered = true;
+              tgState.abortRequested = true;
+              const guardReason =
+                consecutiveFails >= 3
+                  ? `Phát hiện ${consecutiveFails} profile lỗi liên tiếp (lỗi gần nhất: ${lastFailNote})`
+                  : `Tỷ lệ lỗi cao bất thường (${failCount}/${tgState.completed} = ${Math.round(failRate * 100)}%, lỗi gần nhất: ${lastFailNote})`;
+              const alertPayload: AutoHealAlert = {
+                incidentId: `INC-${Date.now()}`,
+                status: 'OPEN',
+                createdAt: new Date().toISOString(),
+                reason: guardReason,
+                round: tgState.round,
+                completed: tgState.completed,
+                total: roundProfileIds.length,
+                okCount,
+                failCount,
+                consecutiveFails,
+                recentErrors: failedSummary.slice(-10),
+                pumpLogTail: readPumpLogTail(30),
+                ramFreeGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(2)),
+                resumeConfig: {
+                  poolMode: poolMode === 'live_only' ? 'live_only' : 'all',
+                  threads: Math.max(1, threads),
+                },
+              };
+              writeAutoHealAlert(alertPayload);
+              appendPumpLog(`[AUTO-GUARD] PAUSED PUMP (${alertPayload.incidentId}): ${guardReason}`);
+              void closeAllProfiles().catch(() => {});
+              void tgApi(activeToken, 'sendMessage', {
+                chat_id: chatId,
+                parse_mode: 'HTML',
+                text: [
+                  `<b>🛡️ AUTO-GUARD PHÁT HIỆN LỖI — TẠM DỪNG ĐỂ TỰ HỒI PHỤC</b>`,
+                  `━━━━━━━━━━━━━━━━━━━━`,
+                  `<blockquote>• 🆔 Mã sự cố: <code>${alertPayload.incidentId}</code>\n• ⚠️ Lý do: ${escHtml(guardReason)}\n• 📊 Tiến độ trước khi dừng: 🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi (${tgState.completed}/${roundProfileIds.length})\n• 🤖 Trạng thái: Đã gửi log sự cố sang <b>Agent Danny Watchdog</b> — hệ thống sẽ tự sửa lỗi và tự chạy bơm lại rồi báo cáo Danny.</blockquote>`,
+                ].join('\n'),
+              }).catch(() => {});
+            }
           }
 
           roundRows.push({
@@ -1078,4 +1180,104 @@ export async function sendTelegramAlertIfRunning(htmlText: string): Promise<bool
   } catch {
     return false;
   }
+}
+
+export function getAutoHealStatus() {
+  const alert = readAutoHealAlert();
+  let lastPumpConfig: { poolMode: 'all' | 'live_only'; threads: number; updatedAt?: string } = {
+    poolMode: 'all',
+    threads: 8,
+  };
+  try {
+    const raw = getSetting('auto_heal_last_pump', '');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.poolMode === 'live_only' || parsed?.poolMode === 'all') {
+        lastPumpConfig = {
+          poolMode: parsed.poolMode,
+          threads: Number(parsed.threads || 8),
+          updatedAt: parsed.updatedAt,
+        };
+      }
+    }
+  } catch {}
+
+  const stalledMinutes =
+    tgState.pumpActive && lastProgressAtMs > 0 ? Math.round((Date.now() - lastProgressAtMs) / 60000) : 0;
+
+  return {
+    now: new Date().toISOString(),
+    telegramRunning: tgState.running,
+    telegramPolling: tgState.polling,
+    telegramLastError: tgState.lastError,
+    pumpActive: tgState.pumpActive,
+    pumpLabel: tgState.pumpLabel,
+    round: tgState.round,
+    completed: tgState.completed,
+    total: tgState.total,
+    stalledMinutes,
+    runningBrowsers: listRunningSessions().length,
+    ramFreeGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(2)),
+    ramTotalGB: Number((os.totalmem() / 1024 / 1024 / 1024).toFixed(2)),
+    hasOpenIncident: Boolean(alert && alert.status === 'OPEN'),
+    incident: alert,
+    lastPumpConfig,
+    pumpLogTail: readPumpLogTail(25),
+  };
+}
+
+export async function resolveAutoHealAndResume(input?: {
+  resume?: boolean;
+  poolMode?: 'all' | 'live_only';
+  threads?: number;
+  resolutionSummary?: string;
+  reportHtml?: string;
+}) {
+  const prev = readAutoHealAlert();
+  if (prev && prev.status === 'OPEN') {
+    writeAutoHealAlert({
+      ...prev,
+      status: 'RESOLVED',
+      resolvedAt: new Date().toISOString(),
+      resolutionSummary: input?.resolutionSummary || 'Resolved automatically by Agent Danny Watchdog',
+    });
+  }
+
+  if (input?.reportHtml) {
+    await sendTelegramAlertIfRunning(input.reportHtml);
+  }
+
+  const shouldResume = input?.resume !== false;
+  if (!shouldResume) {
+    return { ok: true, resumed: false, status: getAutoHealStatus() };
+  }
+
+  if (tgState.pumpActive) {
+    return { ok: true, resumed: false, note: 'Pump already active', status: getAutoHealStatus() };
+  }
+
+  const statusNow = getAutoHealStatus();
+  const mode = input?.poolMode || prev?.resumeConfig?.poolMode || statusNow.lastPumpConfig.poolMode || 'all';
+  const threads = Number(input?.threads || prev?.resumeConfig?.threads || statusNow.lastPumpConfig.threads || 8);
+  const chatId = tgState.chatId || Number(getSetting('telegram_chat_id', '') || readCodexEnvValue('TELEGRAM_ALLOWED_CHAT_ID') || 0);
+  if (!activeToken) {
+    activeToken = getSetting('telegram_bot_token', '').trim();
+  }
+  if (!chatId || !activeToken) {
+    return { ok: false, resumed: false, error: 'Chưa có Telegram chatId hoặc token để khởi động lại' };
+  }
+
+  const allProfiles = listProfiles();
+  const targetIds =
+    mode === 'live_only'
+      ? allProfiles.filter((p) => p.login_status === 'logged_in').map((p) => p.id).sort((a, b) => a - b)
+      : allProfiles.map((p) => p.id).sort((a, b) => a - b);
+
+  if (targetIds.length === 0) {
+    return { ok: false, resumed: false, error: 'Không có profile nào để chạy lại' };
+  }
+
+  appendPumpLog(`[AUTO-HEAL] Resuming pump automatically: mode=${mode}, threads=${threads}, profiles=${targetIds.length}`);
+  void runTrafficLoopFromTelegram(chatId, targetIds, threads, true, mode);
+  return { ok: true, resumed: true, mode, threads, profiles: targetIds.length };
 }

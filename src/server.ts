@@ -59,7 +59,10 @@ import { migrateAllFromOmnilogin, syncAllCookiesFromOmnilogin } from './omni-mig
 import { runCodexScriptOnDannyProfile } from './omni-compat-shim.js';
 import {
   autoStartTelegramIfConfigured,
+  getAutoHealStatus,
   getTelegramStatus,
+  resolveAutoHealAndResume,
+  sendTelegramAlertIfRunning,
   startTelegramBot,
   stopTelegramBot,
 } from './telegram-controller.js';
@@ -694,6 +697,24 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
   if (path === '/api/telegram/stop' && method === 'POST') {
     return sendJson(res, 200, stopTelegramBot());
+  }
+  if (path === '/api/telegram/notify' && method === 'POST') {
+    const b = await readJson<{ html?: string }>();
+    const sent = await sendTelegramAlertIfRunning(String(b.html || ''));
+    return sendJson(res, 200, { ok: sent });
+  }
+  if (path === '/api/auto-heal/status' && method === 'GET') {
+    return sendJson(res, 200, getAutoHealStatus());
+  }
+  if (path === '/api/auto-heal/resume' && method === 'POST') {
+    const b = await readJson<{
+      resume?: boolean;
+      poolMode?: 'all' | 'live_only';
+      threads?: number;
+      resolutionSummary?: string;
+      reportHtml?: string;
+    }>();
+    return sendJson(res, 200, await resolveAutoHealAndResume(b));
   }
 
   // --- Run Cloned 1:1 Codex Scripts Directly on DannyBrowser ---
