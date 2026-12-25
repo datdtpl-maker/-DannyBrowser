@@ -1,6 +1,7 @@
 // TypeScript (Node.js ESM, Windows) — 1:1 Telegram Bot Controller running directly on DannyBrowser Studio
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { join } from 'node:path';
 import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
 import { closeAllProfiles, listRunningSessions, type NetworkOverride } from './browser-manager.js';
@@ -372,14 +373,31 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
         );
       };
 
+      // Periodic heartbeat keeps Telegram live card 100% accurate (fixes showing 9/10 right after worker 10 starts!)
+      const progressHeartbeat = setInterval(() => {
+        if (!tgState.abortRequested) void updateLiveProgressCard(true);
+      }, 15_000);
+
+      const waitForSafeFreeRam = async () => {
+        // Protect 16GB machine from disk-swap lag: if free RAM < 1.25GB, wait briefly before spawning another Chrome
+        const MIN_FREE_BYTES = 1.25 * 1024 * 1024 * 1024;
+        let waited = 0;
+        while (!tgState.abortRequested && os.freemem() < MIN_FREE_BYTES && waited < 90_000) {
+          await new Promise((r) => setTimeout(r, 4000));
+          waited += 4000;
+        }
+      };
+
       const worker = async (wIdx: number) => {
         if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3500));
         const netOvr = slotOverrides[wIdx];
         const slotTag = netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct';
         for (const pid of shards[wIdx]) {
           if (tgState.abortRequested) break;
+          await waitForSafeFreeRam();
+          if (tgState.abortRequested) break;
           activeRunning.set(pid, `#${pid}`);
-          void updateLiveProgressCard(false);
+          void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
           const res = await runCodexScriptOnDannyProfile({
             scriptFile: 'khaihoan-derma-rank-qa.js',
@@ -466,7 +484,11 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
         }
       };
 
-      await Promise.all(shards.map((_, i) => worker(i)));
+      try {
+        await Promise.all(shards.map((_, i) => worker(i)));
+      } finally {
+        clearInterval(progressHeartbeat);
+      }
 
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
       const rH = Math.floor(elapsedSec / 3600);

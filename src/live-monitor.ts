@@ -12,14 +12,14 @@ const shotCache = new Map<number, CachedShot>();
 
 async function captureThrottledShot(profileId: number): Promise<CachedShot | null> {
   const cached = shotCache.get(profileId);
-  if (cached && Date.now() - cached.capturedAt < 1800) {
+  if (cached && Date.now() - cached.capturedAt < 4500) {
     return cached;
   }
   const page = getActivePage(profileId);
   if (!page || page.isClosed()) return null;
   try {
     const [buf, title] = await Promise.all([
-      page.screenshot({ type: 'jpeg', quality: 68, timeout: 3500 }).catch(() => null),
+      page.screenshot({ type: 'jpeg', quality: 45, timeout: 3000 }).catch(() => null),
       page.title().catch(() => ''),
     ]);
     const url = page.url();

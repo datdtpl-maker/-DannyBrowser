@@ -238,12 +238,11 @@ async function applyCdpOverrides(page: Page, fp: FingerprintConfig, windowMode =
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: fp.maxTouchPoints || 5 }).catch(() => {});
     } else if (windowMode === 'hidden') {
       // Prevent Windows 11 from clamping off-screen hidden windows to narrow mobile width (~480px)
-      const vw = Math.min(1440, Math.max(1280, fp.screenWidth || 1366));
-      const vh = Math.min(900, Math.max(768, fp.screenHeight || 820));
+      // Use crisp 1366x768 desktop viewport (~40% less framebuffer RAM than 1920x1080 while keeping 100% desktop layout)
       await cdp
         .send('Emulation.setDeviceMetricsOverride', {
-          width: vw,
-          height: vh,
+          width: 1366,
+          height: 768,
           deviceScaleFactor: 1,
           mobile: false,
         })
@@ -474,6 +473,11 @@ export async function openProfile(
     const mode = options?.windowMode || getSetting('window_mode', 'tile');
     const rect = computeWindowRect(activeSessions.size, mode, fp);
 
+    const isHidden = mode === 'hidden';
+    const disabledFeatures = isHidden
+      ? 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints,IsolateOrigins,site-per-process,Translate'
+      : 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints';
+
     const args = [
       `--user-data-dir=${userDataDir}`,
       '--profile-directory=Default',
@@ -489,12 +493,11 @@ export async function openProfile(
       '--use-mock-keychain',
       '--hide-crash-restore-bubble',
       '--disable-infobars',
-      '--disable-features=FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints',
+      `--disable-features=${disabledFeatures}`,
       '--disable-background-mode',
       '--disable-timer-throttling',
       '--disable-render-backgrounding',
       '--disable-backgrounding-occluded-windows',
-      '--disable-background-media-suspend',
       '--disable-external-intent-requests',
       '--disable-ipc-flooding-protection',
       '--disable-notifications',
@@ -504,7 +507,20 @@ export async function openProfile(
       '--disable-default-apps',
       '--disable-component-update',
       '--mute-audio',
-      ...(mode === 'hidden' ? ['--renderer-process-limit=2'] : []),
+      ...(isHidden
+        ? [
+            '--process-per-site',
+            '--renderer-process-limit=1',
+            '--js-flags=--max-old-space-size=192',
+            '--disk-cache-size=20971520',
+            '--media-cache-size=10485760',
+            '--disable-dev-shm-usage',
+            '--in-process-gpu',
+            '--disable-accelerated-2d-canvas',
+            '--disable-accelerated-video-decode',
+            '--disable-gpu-memory-buffer-video-frames',
+          ]
+        : ['--disable-background-media-suspend']),
     ];
 
     if (fp.webrtcMode === 'disable_non_proxied_udp') {

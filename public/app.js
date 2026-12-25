@@ -1054,6 +1054,16 @@ let monitorTimer = null;
 let totpTimer = null;
 
 let zoomedMonitorProfileId = null;
+let monitorShotsPaused = false;
+if ($('btnToggleMonitorShots')) {
+  $('btnToggleMonitorShots').onclick = () => {
+    monitorShotsPaused = !monitorShotsPaused;
+    $('btnToggleMonitorShots').textContent = monitorShotsPaused ? 'Bật lại ảnh trực tiếp' : 'Tạm dừng ảnh';
+    $('btnToggleMonitorShots').classList.toggle('btn-primary', monitorShotsPaused);
+    $('btnToggleMonitorShots').classList.toggle('btn-secondary', !monitorShotsPaused);
+    loadMonitor();
+  };
+}
 window.openScreenZoom = (pid, name, shot, url) => {
   zoomedMonitorProfileId = pid;
   if ($('zoomScreenTitle')) $('zoomScreenTitle').textContent = `Trực tiếp: Profile ${name} (#${pid})`;
@@ -1088,8 +1098,9 @@ if ($('selMonitorCols')) {
 }
 
 async function loadMonitor() {
+  if (document.hidden) return;
   try {
-    const d = await api('/api/monitor/live?shots=1');
+    const d = await api(`/api/monitor/live?shots=${monitorShotsPaused ? '0' : '1'}`);
     if ($('monRunningCount')) $('monRunningCount').textContent = d.runningCount;
     if ($('navCountRunning')) $('navCountRunning').textContent = d.runningCount;
     if ($('monPumpState')) {
@@ -1438,7 +1449,7 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
     clearInterval(totpTimer);
     if (tab === 'monitor') {
       loadMonitor();
-      monitorTimer = setInterval(loadMonitor, 2500);
+      monitorTimer = setInterval(loadMonitor, 5000);
     } else if (tab === 'extensions') {
       loadExtensions();
     } else if (tab === 'totp') {
