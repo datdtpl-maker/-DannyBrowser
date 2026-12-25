@@ -5,10 +5,14 @@
 *.key
 *.pem
 
-# Runtime data, user profiles, cookies & SQLite DBs (NEVER push to GitHub)
+# Runtime data, user profiles, cookies, account lists & SQLite DBs (NEVER push to GitHub)
 data/
 logs/
 backup-disabled/
+*Acc_Google*
+batch_*acc.txt
+*accounts*.txt
+*cookies*.json
 
 # Local browser engines & portable build toolchains
 browser/
