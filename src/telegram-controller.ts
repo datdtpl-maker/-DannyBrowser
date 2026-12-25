@@ -496,13 +496,19 @@ async function runTrafficLoopFromTelegram(
       const aliveProxies = allProxies.filter((p) => p.status === 'alive');
       const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
 
-      // Strict Network Routing Policy:
-      // - Live Google accounts (login_status === 'logged_in') -> dedicated Proxy slots (5 Proxy workers)
-      // - Empty / New / Unlogged profiles -> Home Network ONLY (3 Direct workers, NEVER routed through Proxy)
+      // Strict Network Routing + Dynamic Zero-Idle Work-Stealing:
+      // - Live Google accounts (login_status === 'logged_in') -> ONLY run on dedicated Proxy slots (5 Proxy workers)
+      // - Empty / New / Unlogged profiles -> ONLY run on Home Network + System Chrome (NEVER routed through Proxy!)
+      // - Once all Live Google accounts finish on Proxy, freed workers AUTOMATICALLY switch to Home Network + System Chrome
+      //   (up to 6 total Home-Network threads, low search burst + direct fallback) to finish the 200-profile round 2x faster!
       const liveIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
       const guestIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status !== 'logged_in');
+      const liveQueue = [...liveIdsInRound];
+      const guestQueue = [...guestIdsInRound];
+      let activeDirectCount = 0;
+      const MAX_CONCURRENT_DIRECT = 6;
 
-      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string; isLivePool: boolean; ids: number[] };
+      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string; isLivePool: boolean; canAssistGuests: boolean };
       const workerSpecs: WorkerSpec[] = [];
 
       if (poolMode === 'custom') {
@@ -512,9 +518,9 @@ async function runTrafficLoopFromTelegram(
           isLive && proxyPool.length > 0 ? { mode: 'proxy', proxyId: proxyPool[0].id } : { mode: 'direct' };
         workerSpecs.push({
           netOvr,
-          baseTag: netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct',
+          baseTag: netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'ChromeMáy+Direct',
           isLivePool: isLive,
-          ids: roundProfileIds,
+          canAssistGuests: !isLive,
         });
       } else {
         const proxyWorkersCount =
@@ -531,27 +537,25 @@ async function runTrafficLoopFromTelegram(
             netOvr: { mode: 'proxy', proxyId: proxyPool[i].id },
             baseTag: `Proxy#${proxyPool[i].id}`,
             isLivePool: true,
-            ids: [],
+            canAssistGuests: poolMode === 'all' && guestIdsInRound.length > 0,
           });
         }
         // If no proxy available for live accounts, run live accounts on Direct fallback
         if (liveIdsInRound.length > 0 && proxyWorkersCount === 0) {
-          workerSpecs.push({ netOvr: { mode: 'direct' }, baseTag: 'Direct', isLivePool: true, ids: [] });
-        }
-        const liveWorkerCount = workerSpecs.length;
-        liveIdsInRound.forEach((id, idx) => workerSpecs[idx % liveWorkerCount].ids.push(id));
-
-        const directStartIdx = workerSpecs.length;
-        for (let i = 0; i < directWorkersCount; i++) {
           workerSpecs.push({
             netOvr: { mode: 'direct' },
             baseTag: 'Mạng nhà',
-            isLivePool: false,
-            ids: [],
+            isLivePool: true,
+            canAssistGuests: poolMode === 'all' && guestIdsInRound.length > 0,
           });
         }
-        if (directWorkersCount > 0) {
-          guestIdsInRound.forEach((id, idx) => workerSpecs[directStartIdx + (idx % directWorkersCount)].ids.push(id));
+        for (let i = 0; i < directWorkersCount; i++) {
+          workerSpecs.push({
+            netOvr: { mode: 'direct' },
+            baseTag: 'ChromeMáy+Direct',
+            isLivePool: false,
+            canAssistGuests: true,
+          });
         }
       }
 
@@ -561,7 +565,7 @@ async function runTrafficLoopFromTelegram(
       const networkModeLabel =
         poolMode === 'live_only'
           ? `${proxySlotCount} Proxy riêng (100% Acc Live)`
-          : `${proxySlotCount} Proxy (Live:${liveIdsInRound.length}) + ${directSlotCount} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
+          : `${proxySlotCount} Proxy (Live:${liveIdsInRound.length}) + ${directSlotCount}→${MAX_CONCURRENT_DIRECT} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
 
       const progressMsg = await tgSendHtml(
         chatId,
@@ -644,71 +648,107 @@ async function runTrafficLoopFromTelegram(
 
       const worker = async (wIdx: number) => {
         const spec = workerSpecs[wIdx];
-        if (!spec || spec.ids.length === 0) return;
+        if (!spec) return;
         if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 4000));
-        for (const pid of spec.ids) {
-          if (tgState.abortRequested) break;
+        while (!tgState.abortRequested) {
+          let pid: number | undefined;
+          let runningLiveProfile = false;
+
+          if (spec.isLivePool && liveQueue.length > 0) {
+            pid = liveQueue.shift();
+            runningLiveProfile = true;
+          } else if (spec.canAssistGuests && guestQueue.length > 0) {
+            // Cap concurrent Home-Network threads at MAX_CONCURRENT_DIRECT (6) so RAM & Home IP stay cool
+            if (activeDirectCount >= MAX_CONCURRENT_DIRECT) {
+              await new Promise((r) => setTimeout(r, 4000));
+              continue;
+            }
+            pid = guestQueue.shift();
+            runningLiveProfile = false;
+          } else {
+            break;
+          }
+          if (pid === undefined) break;
+
           await waitForSafeFreeRam();
           if (tgState.abortRequested) break;
           activeRunning.set(pid, `#${pid}`);
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
           const rememberedSysChrome = systemChromeFallbackProfiles.has(pid);
-          let usedOvr: NetworkOverride = rememberedSysChrome ? { mode: 'direct' } : spec.netOvr;
-          let usedSysChrome = rememberedSysChrome;
-          let slotTag = rememberedSysChrome ? 'ChromeMáy+Direct' : spec.baseTag;
+          // Strict policy:
+          // - Live Google account -> Proxy (unless remembered for System Chrome + Direct after CAPTCHA)
+          // - Blank/New profile -> ALWAYS Home Network + Official System Chrome + directFallbackOnCaptcha from Attempt 1 (zero wasted retries!)
+          let usedOvr: NetworkOverride = runningLiveProfile
+            ? rememberedSysChrome
+              ? { mode: 'direct' }
+              : spec.netOvr
+            : { mode: 'direct' };
+          let usedSysChrome = runningLiveProfile ? rememberedSysChrome : true;
+          let slotTag = runningLiveProfile
+            ? rememberedSysChrome
+              ? 'ChromeMáy+Direct'
+              : spec.baseTag
+            : 'ChromeMáy+Direct';
           let wasRetried = false;
 
-          // Live accounts search Google 82% of sessions; blank/unlogged profiles blend 40% Google + 60% Direct/Brand to avoid IP search bursts
-          const organicChance = spec.isLivePool ? 0.82 : 0.40;
-          let res = await runCodexScriptOnDannyProfile({
-            scriptFile: 'khaihoan-derma-rank-qa.js',
-            profileId: pid,
-            windowMode: 'hidden',
-            closeAfter: true,
-            networkOverride: usedOvr,
-            useSystemChrome: usedSysChrome,
-            params: {
-              organicChance,
-              directFallbackOnCaptcha: rememberedSysChrome,
-            },
-          });
+          const countedDirect = usedOvr.mode === 'direct';
+          if (countedDirect) activeDirectCount++;
 
-          // Auto-escalate ANY CAPTCHA or transient crash -> Official System Chrome + Home Network + Direct Fallback (0 CAPTCHA bypass, 0 failed runs!)
-          if (!res.ok && !tgState.abortRequested) {
-            const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
-            const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
-            if (isCaptcha) {
-              systemChromeFallbackProfiles.add(pid);
+          // Live accounts search Google 82% of sessions; blank/unlogged profiles use 25% Google + 75% Direct/Brand + clean fallback
+          const organicChance = runningLiveProfile ? 0.82 : 0.25;
+          let res: Awaited<ReturnType<typeof runCodexScriptOnDannyProfile>>;
+          try {
+            res = await runCodexScriptOnDannyProfile({
+              scriptFile: 'khaihoan-derma-rank-qa.js',
+              profileId: pid,
+              windowMode: 'hidden',
+              closeAfter: true,
+              networkOverride: usedOvr,
+              useSystemChrome: usedSysChrome,
+              params: {
+                organicChance,
+                directFallbackOnCaptcha: !runningLiveProfile || rememberedSysChrome,
+              },
+            });
+
+            // Auto-escalate ANY CAPTCHA or transient crash -> Official System Chrome + Home Network + Direct Fallback (0 CAPTCHA bypass, 0 failed runs!)
+            if (!res.ok && !tgState.abortRequested) {
+              const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
+              const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
+              if (isCaptcha) {
+                systemChromeFallbackProfiles.add(pid);
+              }
+              usedOvr = { mode: 'direct' };
+              usedSysChrome = true;
+              slotTag = isCaptcha ? 'ChromeMáy+Direct(CAPTCHA)' : 'ChromeMáy+Direct(retry)';
+              wasRetried = true;
+              appendPumpLog(
+                `[R${tgState.round}] #${pid} (${spec.baseTag}) ESCALATE -> ${slotTag} after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
+              );
+              await new Promise((r) => setTimeout(r, 4500));
+              if (!tgState.abortRequested) {
+                await waitForSafeFreeRam();
+              }
+              if (!tgState.abortRequested) {
+                res = await runCodexScriptOnDannyProfile({
+                  scriptFile: 'khaihoan-derma-rank-qa.js',
+                  profileId: pid,
+                  windowMode: 'hidden',
+                  closeAfter: true,
+                  networkOverride: usedOvr,
+                  useSystemChrome: true,
+                  params: {
+                    organicChance: isCaptcha ? 0.25 : organicChance,
+                    directFallbackOnCaptcha: true,
+                  },
+                });
+              }
             }
-            usedOvr = { mode: 'direct' };
-            usedSysChrome = true;
-            slotTag = isCaptcha ? 'ChromeMáy+Direct(CAPTCHA)' : 'ChromeMáy+Direct(retry)';
-            wasRetried = true;
-            appendPumpLog(
-              `[R${tgState.round}] #${pid} (${spec.baseTag}) ESCALATE -> ${slotTag} after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
-            );
-            await new Promise((r) => setTimeout(r, 4500));
-            if (!tgState.abortRequested) {
-              await waitForSafeFreeRam();
-            }
-            if (!tgState.abortRequested) {
-              res = await runCodexScriptOnDannyProfile({
-                scriptFile: 'khaihoan-derma-rank-qa.js',
-                profileId: pid,
-                windowMode: 'hidden',
-                closeAfter: true,
-                networkOverride: usedOvr,
-                useSystemChrome: true,
-                params: {
-                  organicChance: isCaptcha ? 0.55 : organicChance,
-                  directFallbackOnCaptcha: true,
-                },
-              });
-            }
+          } finally {
+            if (countedDirect) activeDirectCount = Math.max(0, activeDirectCount - 1);
+            activeRunning.delete(pid);
           }
-
-          activeRunning.delete(pid);
           if (tgState.abortRequested) break;
 
           tgState.completed++;
