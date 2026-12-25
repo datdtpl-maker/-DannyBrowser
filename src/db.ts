@@ -378,7 +378,16 @@ if (alreadyIn) {
   return { ok: true, skipped: true, email };
 }
 
-await page.goto('https://accounts.google.com/ServiceLogin?hl=en', { waitUntil: 'domcontentloaded', timeout: 30000 });
+for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    await page.goto('https://accounts.google.com/ServiceLogin?hl=en', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    break;
+  } catch (navErr) {
+    if (attempt === 1) throw navErr;
+    log('Proxy đang đổi IP, thử tải lại trang đăng nhập...');
+    await sleep(3000);
+  }
+}
 await sleep(2200);
 
 // Strictly check ONLY VISIBLE CAPTCHA challenges (never hidden Google DOM placeholders like hidden input[name="ca"]!)
@@ -440,10 +449,10 @@ for (let w = 0; w < 14; w++) {
     passVisible = true;
     break;
   }
-  if (await hasVisibleCaptcha()) {
-    throw new Error('Cần xác minh thủ công: Google hiển thị CAPTCHA (dừng an toàn)');
-  }
   const curUrl = page.url();
+  if (curUrl.includes('/challenge/recaptcha') || (await hasVisibleCaptcha())) {
+    throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA (dừng an toàn — Danny mở tay để tick)');
+  }
   if (curUrl.includes('/signin/rejected')) {
     throw new Error('Google từ chối trình duyệt/IP (signin/rejected)');
   }
@@ -476,7 +485,8 @@ if (await passNext.isVisible({ timeout: 2000 }).catch(() => false)) {
 }
 await sleep(3500);
 
-// Step 3: Handle up to 8 post-password transitions (2FA TOTP, Recovery Email confirm, EN/VI prompts)
+// Step 3: Handle up to 8 post-password transitions (2FA TOTP, Try another way -> Recovery Email confirm, EN/VI prompts)
+let triedAnotherWay = false;
 for (let step = 0; step < 8; step++) {
   const curUrl = page.url();
   const txt = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
@@ -587,9 +597,21 @@ for (let step = 0; step < 8; step++) {
     throw new Error('Cần SĐT: Google yêu cầu xác minh hoặc thêm số điện thoại');
   }
 
-  // Device prompt / One-time code sent to email
+  // Device prompt / One-time code -> try "Try another way" ONCE to reach "Confirm your recovery email" if available
   if (curUrl.includes('challenge/dp') || curUrl.includes('challenge/ootp') || curUrl.includes('challenge/az')) {
-    throw new Error('Cần xác minh thủ công: Thiết bị / Mã xác thực');
+    if (!triedAnotherWay && recoveryEmail) {
+      const tryOtherBtn = page.locator(
+        'button:has-text("Try another way"), button:has-text("Thử cách khác"), a:has-text("Try another way"), a:has-text("Thử cách khác")'
+      ).first();
+      if (await tryOtherBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        triedAnotherWay = true;
+        log('Bấm "Try another way" để chọn xác nhận Email khôi phục...');
+        await tryOtherBtn.click();
+        await sleep(3200);
+        continue;
+      }
+    }
+    throw new Error('Cần xác minh thủ công: Thiết bị / Mã xác thực (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
   }
 
   await sleep(2200);
