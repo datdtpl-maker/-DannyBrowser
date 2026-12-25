@@ -819,10 +819,13 @@ code {
 .tool-name { font-family: 'JetBrains Mono', monospace; font-weight: 600; color: var(--primary); font-size: 12px; }
 .tool-desc { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
-.screen-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.screen-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.screen-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.screen-grid.cols-1 { grid-template-columns: 1fr; }
+@media (max-width: 1080px) { .screen-grid, .screen-grid.cols-3 { grid-template-columns: 1fr; } }
 .screen-card { overflow: hidden; display: flex; flex-direction: column; }
 .screen-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--border); background: var(--glass-soft); gap: 8px; }
-.screen-img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #050811; display: block; }
+.screen-img { width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #070b14; display: block; cursor: zoom-in; }
 .screen-foot { padding: 8px 12px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .totp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }

@@ -1,6 +1,6 @@
 // TypeScript (Node.js ESM, Windows) — 1:1 Telegram Bot Controller running directly on DannyBrowser Studio
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
 import { closeAllProfiles, listRunningSessions, type NetworkOverride } from './browser-manager.js';
@@ -118,6 +118,165 @@ function sendMainMenu(chatId: number, header?: string) {
   });
 }
 
+function escHtml(v: unknown): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function tgEditMessage(chatId: number, messageId: number, text: string): Promise<void> {
+  if (!activeToken || !messageId) return;
+  await tgApi(activeToken, 'editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  }).catch(() => {});
+}
+
+async function tgSendHtmlReportDocument(chatId: number, fileName: string, htmlContent: string, caption: string): Promise<void> {
+  if (!activeToken) return;
+  const reportsDir = join(APP_ROOT, 'data', 'reports');
+  mkdirSync(reportsDir, { recursive: true });
+  const filePath = join(reportsDir, fileName);
+  writeFileSync(filePath, htmlContent, 'utf8');
+
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('caption', caption);
+  form.append('parse_mode', 'HTML');
+  form.append('document', new Blob([htmlContent], { type: 'text/html; charset=utf-8' }), fileName);
+
+  await fetch(`https://api.telegram.org/bot${activeToken}/sendDocument`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(30000),
+  }).catch(() => {});
+}
+
+type RoundProfileRow = {
+  profileId: number;
+  profileName: string;
+  slotTag: string;
+  ok: boolean;
+  elapsedSec: number;
+  dermaChannel: string;
+  dermaKeyword: string;
+  dermaRank: number;
+  dermaPages: number;
+  pharmaChannel: string;
+  pharmaKeyword: string;
+  pharmaRank: number;
+  pharmaPages: number;
+  error?: string;
+};
+
+function buildStyledHtmlRoundReport(meta: {
+  round: number;
+  durationStr: string;
+  totalProfiles: number;
+  threads: number;
+  proxySlotCount: number;
+  directSlotCount: number;
+  okCount: number;
+  failCount: number;
+  proxyOk: number;
+  directOk: number;
+  dermaSessions: number;
+  dermaPages: number;
+  dermaGoogle: number;
+  dermaOrganicFound: number;
+  dermaDirect: number;
+  pharmaSessions: number;
+  pharmaPages: number;
+  pharmaGoogle: number;
+  pharmaOrganicFound: number;
+  pharmaDirect: number;
+  reviewsEngaged: number;
+  eeatVisited: number;
+  breadcrumbClicks: number;
+  rows: RoundProfileRow[];
+}): string {
+  const passRate = meta.totalProfiles > 0 ? Math.round((meta.okCount / meta.totalProfiles) * 100) : 0;
+  const rowsHtml = meta.rows
+    .map(
+      (r) => `<tr>
+        <td><strong>#${r.profileId}</strong> ${escHtml(r.profileName)}</td>
+        <td><span class="badge ${r.slotTag === 'Direct' ? 'b-blue' : 'b-purple'}">${escHtml(r.slotTag)}</span></td>
+        <td><span class="badge ${r.ok ? 'b-green' : 'b-red'}">${r.ok ? 'OK' : 'LỖI'}</span></td>
+        <td>${r.ok ? `${escHtml(r.dermaChannel)} • R${r.dermaRank || '-'} • ${r.dermaPages}p<div class="sub">${escHtml(r.dermaKeyword)}</div>` : `<span class="err">${escHtml(r.error || '')}</span>`}</td>
+        <td>${r.ok ? `${escHtml(r.pharmaChannel)} • R${r.pharmaRank || '-'} • ${r.pharmaPages}p<div class="sub">${escHtml(r.pharmaKeyword)}</div>` : '—'}</td>
+        <td class="mono">${r.elapsedSec}s</td>
+      </tr>`,
+    )
+    .join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Báo Cáo Bơm Traffic Vòng ${meta.round} — DannyBrowser Studio</title>
+<style>
+  :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; --green:#10b981; --blue:#38bdf8; --red:#ef4444; --purple:#a78bfa; --amber:#f59e0b; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif; }
+  body { background:radial-gradient(circle at top right,#172554,#0b1120 55%); color:var(--text); padding:24px; line-height:1.5; }
+  .wrap { max-width:1180px; margin:0 auto; }
+  .head { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; margin-bottom:20px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+  h1 { font-size:22px; font-weight:700; letter-spacing:-0.02em; }
+  .meta { color:var(--muted); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin-bottom:18px; }
+  .kpi { background:rgba(17,24,39,.88); border:1px solid var(--border); border-radius:14px; padding:14px 16px; }
+  .kpi .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600; }
+  .kpi .val { font-size:24px; font-weight:700; margin-top:4px; }
+  .kpi .note { font-size:12px; color:var(--muted); margin-top:4px; }
+  .c-green { color:var(--green); } .c-blue { color:var(--blue); } .c-amber { color:var(--amber); } .c-purple { color:var(--purple); }
+  .panel { background:rgba(17,24,39,.88); border:1px solid var(--border); border-radius:14px; overflow:hidden; margin-bottom:18px; }
+  .panel-head { padding:12px 16px; border-bottom:1px solid var(--border); font-weight:600; font-size:14px; display:flex; justify-content:space-between; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th { text-align:left; padding:10px 12px; color:var(--muted); font-size:11px; text-transform:uppercase; background:rgba(30,41,59,.6); border-bottom:1px solid var(--border); }
+  td { padding:10px 12px; border-bottom:1px solid rgba(31,41,55,.7); vertical-align:top; }
+  tr:hover td { background:rgba(56,189,248,.05); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:11px; font-weight:700; }
+  .b-green { background:rgba(16,185,129,.16); color:var(--green); }
+  .b-red { background:rgba(239,68,68,.16); color:var(--red); }
+  .b-blue { background:rgba(56,189,248,.16); color:var(--blue); }
+  .b-purple { background:rgba(167,139,250,.16); color:var(--purple); }
+  .sub { font-size:11.5px; color:var(--muted); margin-top:2px; }
+  .err { color:#fca5a5; font-size:11.5px; }
+  .mono { font-family:ui-monospace,Consolas,monospace; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h1>Báo Cáo Bơm Traffic — Vòng ${meta.round} (DannyBrowser Studio)</h1>
+      <div class="meta">Thời gian: ${escHtml(meta.durationStr)} • ${meta.threads} luồng (${meta.proxySlotCount} Proxy + ${meta.directSlotCount} Direct) • Xuất lúc ${new Date().toLocaleString('vi-VN')}</div>
+    </div>
+    <div class="badge b-green">Tỷ lệ thành công: ${passRate}% (${meta.okCount}/${meta.totalProfiles})</div>
+  </div>
+  <div class="grid">
+    <div class="kpi"><div class="lbl">Kết quả tổng</div><div class="val c-green">${meta.okCount} / ${meta.totalProfiles}</div><div class="note">Proxy OK: ${meta.proxyOk} • Direct OK: ${meta.directOk} • Lỗi: ${meta.failCount}</div></div>
+    <div class="kpi"><div class="lbl">Khải Hoàn Derma</div><div class="val c-blue">${meta.dermaSessions} phiên</div><div class="note">${meta.dermaPages} trang • Google: ${meta.dermaGoogle} (${meta.dermaOrganicFound} trúng SERP) • Direct: ${meta.dermaDirect}</div></div>
+    <div class="kpi"><div class="lbl">Khải Hoàn Pharma</div><div class="val c-purple">${meta.pharmaSessions} phiên</div><div class="note">${meta.pharmaPages} trang • Google: ${meta.pharmaGoogle} (${meta.pharmaOrganicFound} trúng SERP) • Direct: ${meta.pharmaDirect}</div></div>
+    <div class="kpi"><div class="lbl">SEO &amp; Tương tác DOM</div><div class="val c-amber">${meta.reviewsEngaged + meta.eeatVisited + meta.breadcrumbClicks}</div><div class="note">Review: ${meta.reviewsEngaged} • E-E-A-T: ${meta.eeatVisited} • Breadcrumb: ${meta.breadcrumbClicks}</div></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><span>Chi tiết từng Profile (${meta.rows.length} phiên đã ghi nhận)</span><span>Derma &amp; Pharma</span></div>
+    <table>
+      <thead><tr><th>Profile</th><th>Kênh mạng</th><th>KQ</th><th>Khải Hoàn Derma</th><th>Khải Hoàn Pharma</th><th>TG</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:24px">Chưa có dữ liệu phiên.</td></tr>'}</tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>`;
+}
+
 async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: number[], threads: number, infinite: boolean) {
   if (tgState.pumpActive) {
     await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy lệnh mới.' });
@@ -131,7 +290,6 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
   try {
     do {
       tgState.round++;
-      // Refresh full profile list every round when running infinite full-pool pump (e.g. all 200 profiles = 1 round)
       const roundProfileIds = infinite
         ? (() => {
             const fresh = listProfiles().map((p) => p.id).sort((a, b) => a - b);
@@ -142,14 +300,11 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
       tgState.completed = 0;
       tgState.total = roundProfileIds.length;
 
-      // Sync + Prepare pre-analyzed round keyword plan for ALL profiles in this round + prefetch next round!
       await Promise.allSettled([syncAllSiteProductsIfStale(1), syncAllKeywordHunterIfStale(1)]);
       const { plan, fromPrefetch } = await prepareRoundKeywordPlan(tgState.round, roundProfileIds);
       if (infinite) prefetchNextRoundPlan(tgState.round + 1, roundProfileIds);
 
       const effectiveThreads = Math.min(threads, roundProfileIds.length);
-      // Automatic hybrid network slot allocation:
-      // 1 dedicated live proxy per worker slot up to available proxies; remaining worker slots run Direct machine network!
       const allProxies = listProxies();
       const aliveProxies = allProxies.filter((p) => p.status === 'alive');
       const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
@@ -162,34 +317,70 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
           : { mode: 'direct' },
       );
 
-      await tgApi(activeToken, 'sendMessage', {
+      const networkModeLabel = `${proxySlotCount} Proxy riêng + ${directSlotCount} Mạng nhà`;
+      const progressMsg = await tgApi(activeToken, 'sendMessage', {
         chat_id: chatId,
         parse_mode: 'HTML',
         text: [
-          `🚀 <b>KHỞI CHẠY VÒNG ${tgState.round} TRÊN DANNYBROWSER</b>`,
-          `• 📋 1 vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng song song</b>`,
-          `• 🌐 Tự phân phối mạng: <b>${proxySlotCount} luồng Proxy riêng</b> + <b>${directSlotCount} luồng Mạng nhà (Direct)</b>`,
-          `• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)`,
+          `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
+          `━━━━━━━━━━━━━━━━━━━━`,
+          `<blockquote>• 📋 Tổng vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)\n• ⏳ Tiến độ: <b>0/${roundProfileIds.length}</b> • đang khởi tạo trình duyệt...</blockquote>`,
         ].join('\n'),
       });
+      const progressMsgId = Number(progressMsg?.message_id || 0);
 
-      // Interleave profiles evenly across all 10 shards so every shard gets balanced groups & runs every profile exactly once/round
       const shards: number[][] = Array.from({ length: effectiveThreads }, () => []);
       roundProfileIds.forEach((id, idx) => shards[idx % shards.length].push(id));
 
+      const activeRunning = new Map<number, string>();
+      const roundRows: RoundProfileRow[] = [];
+      const failedSummary: string[] = [];
       let okCount = 0;
       let failCount = 0;
       let proxyOk = 0;
       let directOk = 0;
+      let dermaSessions = 0;
+      let dermaPages = 0;
+      let dermaGoogle = 0;
+      let dermaOrganicFound = 0;
+      let dermaDirect = 0;
+      let pharmaSessions = 0;
+      let pharmaPages = 0;
+      let pharmaGoogle = 0;
+      let pharmaOrganicFound = 0;
+      let pharmaDirect = 0;
+      let reviewsEngaged = 0;
+      let eeatVisited = 0;
+      let breadcrumbClicks = 0;
+      let lastEditAt = 0;
       const startedAt = Date.now();
 
+      const updateLiveProgressCard = async (force = false) => {
+        if (!progressMsgId) return;
+        const now = Date.now();
+        if (!force && now - lastEditAt < 6500) return;
+        lastEditAt = now;
+        const runningPreview = Array.from(activeRunning.values()).slice(0, 10).join(', ') || 'Đang chuyển phiên...';
+        await tgEditMessage(
+          chatId,
+          progressMsgId,
+          [
+            `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
+            `━━━━━━━━━━━━━━━━━━━━`,
+            `<blockquote>• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 📋 Tiến độ: <b>${tgState.completed}/${roundProfileIds.length}</b> (🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi)\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)\n• 👤 Đang chạy (${activeRunning.size}): <code>${escHtml(runningPreview)}</code></blockquote>`,
+          ].join('\n'),
+        );
+      };
+
       const worker = async (wIdx: number) => {
-        // Stagger launch (3.5s/slot) to keep 10 concurrent Chromium processes smooth on 16GB RAM
         if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3500));
         const netOvr = slotOverrides[wIdx];
         const slotTag = netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct';
         for (const pid of shards[wIdx]) {
           if (tgState.abortRequested) break;
+          activeRunning.set(pid, `#${pid}`);
+          void updateLiveProgressCard(false);
+
           const res = await runCodexScriptOnDannyProfile({
             scriptFile: 'khaihoan-derma-rank-qa.js',
             profileId: pid,
@@ -197,35 +388,192 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
             closeAfter: true,
             networkOverride: netOvr,
           });
+          activeRunning.delete(pid);
+          if (tgState.abortRequested) break;
+
           tgState.completed++;
+          const out = res.output || {};
+          const d = out.derma || {};
+          const p = out.pharma || {};
+          const dPages = Number(d.pagesVisited || d.pages || 0);
+          const pPages = Number(p.pagesVisited || p.pages || 0);
+          const dRank = Number(d.googleRank || 0);
+          const pRank = Number(p.googleRank || 0);
+          const dCh = String(d.trafficChannel || 'organic');
+          const pCh = String(p.trafficChannel || 'organic');
+
           if (res.ok) {
             okCount++;
             if (netOvr.mode === 'proxy') proxyOk++;
             else directOk++;
+            if (d.keyword || dPages > 0) {
+              dermaSessions++;
+              dermaPages += dPages;
+              if (dCh === 'direct_brand') dermaDirect++;
+              else {
+                dermaGoogle++;
+                if (dRank > 0 || d.targetResult?.url) dermaOrganicFound++;
+              }
+            }
+            if (p.keyword || pPages > 0) {
+              pharmaSessions++;
+              pharmaPages += pPages;
+              if (pCh === 'direct_brand') pharmaDirect++;
+              else {
+                pharmaGoogle++;
+                if (pRank > 0 || p.targetResult?.url) pharmaOrganicFound++;
+              }
+            }
+            if (out.micro?.reviewsEngaged || d.reviewsEngaged || p.reviewsEngaged) reviewsEngaged++;
+            if (out.micro?.eeatVisited || d.eeatVisited || p.eeatVisited) eeatVisited++;
+            if (out.micro?.breadcrumbClicks || d.breadcrumbClicks || p.breadcrumbClicks) breadcrumbClicks++;
           } else {
             failCount++;
+            failedSummary.push(`#${pid}(${slotTag})`);
+          }
+
+          roundRows.push({
+            profileId: pid,
+            profileName: res.profileName,
+            slotTag,
+            ok: res.ok,
+            elapsedSec: Math.round(res.elapsedMs / 1000),
+            dermaChannel: dCh,
+            dermaKeyword: String(d.keyword || '—').slice(0, 65),
+            dermaRank: dRank,
+            dermaPages: dPages,
+            pharmaChannel: pCh,
+            pharmaKeyword: String(p.keyword || '—').slice(0, 65),
+            pharmaRank: pRank,
+            pharmaPages: pPages,
+            error: res.ok ? undefined : String(res.error || '').slice(0, 140),
+          });
+
+          // Consolidated live card edit + clean grouped checkpoint every 20 profiles (ZERO per-profile spam!)
+          await updateLiveProgressCard(tgState.completed % 5 === 0);
+          if (tgState.completed > 0 && tgState.completed % 20 === 0 && tgState.completed < roundProfileIds.length) {
+            const recentFail = failedSummary.slice(-6).join(', ');
             await tgApi(activeToken, 'sendMessage', {
               chat_id: chatId,
               parse_mode: 'HTML',
-              text: `⚠️ <b>Profile ${res.profileName} (ID ${pid} • ${slotTag}) lỗi:</b> <code>${String(res.error || '').slice(0, 200)}</code>`,
+              text: [
+                `<b>📊 BÁO CÁO GOM NHÓM — VÒNG ${tgState.round} (${tgState.completed}/${roundProfileIds.length})</b>`,
+                `━━━━━━━━━━━━━━━━━━━━`,
+                `<blockquote>• 📈 Tiến độ: 🟢 <b>${okCount}</b> OK (Proxy: ${proxyOk} • Direct: ${directOk}) • 🔴 <b>${failCount}</b> lỗi${recentFail ? `\n• ⚠️ Lỗi gần đây: <code>${escHtml(recentFail)}</code>` : ''}\n• 🌿 <b>Derma:</b> ${dermaSessions} phiên • ${dermaPages} trang (${dermaOrganicFound}/${dermaGoogle} trúng SERP)\n• 💊 <b>Pharma:</b> ${pharmaSessions} phiên • ${pharmaPages} trang (${pharmaOrganicFound}/${pharmaGoogle} trúng SERP)</blockquote>`,
+              ].join('\n'),
             }).catch(() => {});
           }
         }
       };
 
       await Promise.all(shards.map((_, i) => worker(i)));
-      const mins = Math.round((Date.now() - startedAt) / 60000);
+
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const rH = Math.floor(elapsedSec / 3600);
+      const rM = Math.floor((elapsedSec % 3600) / 60);
+      const rS = elapsedSec % 60;
+      const durationStr = rH > 0 ? `${rH} giờ ${rM} phút` : `${rM} phút ${rS}s`;
+
+      if (tgState.abortRequested) {
+        await tgEditMessage(
+          chatId,
+          progressMsgId,
+          [
+            `<b>⏹️ ĐÃ DỪNG VÒNG ${tgState.round} (${tgState.completed}/${roundProfileIds.length} PROFILES)</b>`,
+            `━━━━━━━━━━━━━━━━━━━━`,
+            `<blockquote>• ⏱️ Thời gian chạy: <b>${durationStr}</b>\n• 📈 Đã hoàn tất: 🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)</blockquote>`,
+          ].join('\n'),
+        );
+        if (roundRows.length > 0) {
+          const htmlDoc = buildStyledHtmlRoundReport({
+            round: tgState.round,
+            durationStr,
+            totalProfiles: tgState.completed,
+            threads: effectiveThreads,
+            proxySlotCount,
+            directSlotCount,
+            okCount,
+            failCount,
+            proxyOk,
+            directOk,
+            dermaSessions,
+            dermaPages,
+            dermaGoogle,
+            dermaOrganicFound,
+            dermaDirect,
+            pharmaSessions,
+            pharmaPages,
+            pharmaGoogle,
+            pharmaOrganicFound,
+            pharmaDirect,
+            reviewsEngaged,
+            eeatVisited,
+            breadcrumbClicks,
+            rows: roundRows,
+          });
+          await tgSendHtmlReportDocument(
+            chatId,
+            `bao-cao-vong-${tgState.round}-tam-dung.html`,
+            htmlDoc,
+            `📄 Báo cáo HTML chi tiết Vòng ${tgState.round} (${roundRows.length} phiên đã chạy trước khi dừng).`,
+          );
+        }
+        break;
+      }
+
+      const dOrgRate = dermaGoogle > 0 ? ` (${dermaOrganicFound}/${dermaGoogle} trúng SERP)` : '';
+      const pOrgRate = pharmaGoogle > 0 ? ` (${pharmaOrganicFound}/${pharmaGoogle} trúng SERP)` : '';
+      const failedBlock =
+        failedSummary.length > 0
+          ? `\n• ⚠️ Lỗi tại (${failedSummary.length}): <code>${escHtml(failedSummary.slice(0, 14).join(', '))}${failedSummary.length > 14 ? '...' : ''}</code>`
+          : '';
 
       await tgApi(activeToken, 'sendMessage', {
         chat_id: chatId,
         parse_mode: 'HTML',
         text: [
-          `✅ <b>TỔNG KẾT VÒNG ${tgState.round} (DANNYBROWSER • ${roundProfileIds.length} PROFILE)</b>`,
-          `• ⏱️ Thời gian: <b>${mins} phút</b> (${effectiveThreads} luồng: ${proxySlotCount} Proxy + ${directSlotCount} Direct)`,
-          `• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công (Proxy: <b>${proxyOk}</b> • Direct: <b>${directOk}</b>) • 🔴 <b>${failCount}</b> lỗi`,
-          infinite && !tgState.abortRequested ? `🔄 Đang tự chuyển sang Vòng ${tgState.round + 1}...` : `🏁 Đã xong.`,
+          `<b>✅ TỔNG KẾT VÒNG ${tgState.round} (${roundProfileIds.length}/${roundProfileIds.length} PROFILES)</b>`,
+          `━━━━━━━━━━━━━━━━━━━━`,
+          `<blockquote><b>📊 Tổng quan vòng chạy</b>\n• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• ⏱️ Thời gian: <b>${durationStr}</b>\n• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công (Proxy: <b>${proxyOk}</b> • Direct: <b>${directOk}</b>) • 🔴 <b>${failCount}</b> lỗi${failedBlock}</blockquote>`,
+          `<blockquote><b>🌐 Chi tiết lưu lượng 2 Website</b>\n• 🌿 <b>Khải Hoàn Derma:</b> <b>${dermaSessions} phiên</b> • ${dermaPages} trang\n  <i>Google: ${dermaGoogle}${dOrgRate} • Direct: ${dermaDirect}</i>\n• 💊 <b>Khải Hoàn Pharma:</b> <b>${pharmaSessions} phiên</b> • ${pharmaPages} trang\n  <i>Google: ${pharmaGoogle}${pOrgRate} • Direct: ${pharmaDirect}</i></blockquote>`,
+          `<blockquote><b>🛡️ SEO &amp; DOM Health</b>\n• Review: <b>${reviewsEngaged}</b> • E-E-A-T: <b>${eeatVisited}</b> • Breadcrumb: <b>${breadcrumbClicks}</b></blockquote>`,
+          `━━━━━━━━━━━━━━━━━━━━`,
+          infinite ? `🔄 Đang tự chuyển sang <b>Vòng ${tgState.round + 1}</b>...` : `🏁 Đã xong.`,
         ].join('\n'),
       });
+
+      const htmlDoc = buildStyledHtmlRoundReport({
+        round: tgState.round,
+        durationStr,
+        totalProfiles: roundProfileIds.length,
+        threads: effectiveThreads,
+        proxySlotCount,
+        directSlotCount,
+        okCount,
+        failCount,
+        proxyOk,
+        directOk,
+        dermaSessions,
+        dermaPages,
+        dermaGoogle,
+        dermaOrganicFound,
+        dermaDirect,
+        pharmaSessions,
+        pharmaPages,
+        pharmaGoogle,
+        pharmaOrganicFound,
+        pharmaDirect,
+        reviewsEngaged,
+        eeatVisited,
+        breadcrumbClicks,
+        rows: roundRows,
+      });
+      await tgSendHtmlReportDocument(
+        chatId,
+        `bao-cao-vong-${tgState.round}.html`,
+        htmlDoc,
+        `📄 <b>Báo cáo HTML+CSS chi tiết Vòng ${tgState.round}</b> (${okCount}/${roundProfileIds.length} thành công — bấm mở trực tiếp trên máy hoặc điện thoại).`,
+      );
     } while (infinite && !tgState.abortRequested);
   } finally {
     tgState.pumpActive = false;

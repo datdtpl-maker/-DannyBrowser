@@ -19,7 +19,7 @@ async function captureThrottledShot(profileId: number): Promise<CachedShot | nul
   if (!page || page.isClosed()) return null;
   try {
     const [buf, title] = await Promise.all([
-      page.screenshot({ type: 'jpeg', quality: 52, timeout: 3500 }).catch(() => null),
+      page.screenshot({ type: 'jpeg', quality: 68, timeout: 3500 }).catch(() => null),
       page.title().catch(() => ''),
     ]);
     const url = page.url();

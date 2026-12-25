@@ -1053,6 +1053,40 @@ if ($('btnToggleTheme')) {
 let monitorTimer = null;
 let totpTimer = null;
 
+let zoomedMonitorProfileId = null;
+window.openScreenZoom = (pid, name, shot, url) => {
+  zoomedMonitorProfileId = pid;
+  if ($('zoomScreenTitle')) $('zoomScreenTitle').textContent = `Trực tiếp: Profile ${name} (#${pid})`;
+  if ($('zoomScreenImg') && shot) $('zoomScreenImg').src = shot;
+  if ($('zoomScreenUrl')) $('zoomScreenUrl').textContent = url || '';
+  if ($('screenZoomModal')) $('screenZoomModal').hidden = false;
+};
+if ($('closeScreenZoomModal')) {
+  $('closeScreenZoomModal').onclick = () => {
+    zoomedMonitorProfileId = null;
+    $('screenZoomModal').hidden = true;
+  };
+}
+if ($('btnZoomCloseProf')) {
+  $('btnZoomCloseProf').onclick = async () => {
+    if (!zoomedMonitorProfileId) return;
+    const pid = zoomedMonitorProfileId;
+    zoomedMonitorProfileId = null;
+    $('screenZoomModal').hidden = true;
+    await window.closeProf(pid);
+    await loadMonitor();
+  };
+}
+if ($('selMonitorCols')) {
+  $('selMonitorCols').onchange = () => {
+    const grid = $('liveScreensGrid');
+    if (!grid) return;
+    grid.classList.remove('cols-1', 'cols-3');
+    if ($('selMonitorCols').value === '3') grid.classList.add('cols-3');
+    else if ($('selMonitorCols').value === '1') grid.classList.add('cols-1');
+  };
+}
+
 async function loadMonitor() {
   try {
     const d = await api('/api/monitor/live?shots=1');
@@ -1079,13 +1113,24 @@ async function loadMonitor() {
             (s) => `<div class="screen-card">
               <div class="screen-head">
                 <strong>Profile ${esc(s.profileName)} (#${s.profileId})</strong>
-                <button class="btn btn-sm btn-danger" onclick="window.closeProf(${s.profileId})">Đóng</button>
+                <div class="row-actions">
+                  <button class="btn btn-sm btn-secondary" onclick="window.openScreenZoom(${s.profileId}, '${esc(s.profileName).replace(/'/g, '&#39;')}', ${JSON.stringify(s.screenshot || '').replace(/"/g, '&quot;')}, ${JSON.stringify(s.url || '').replace(/"/g, '&quot;')})">Phóng to</button>
+                  <button class="btn btn-sm btn-danger" onclick="window.closeProf(${s.profileId})">Đóng</button>
+                </div>
               </div>
-              ${s.screenshot ? `<img class="screen-img" src="${s.screenshot}" alt="Profile ${esc(s.profileName)}" />` : `<div class="screen-img" style="display:grid;place-items:center;color:#64748b">Đang tải khung hình...</div>`}
+              ${s.screenshot ? `<img class="screen-img" src="${s.screenshot}" alt="Profile ${esc(s.profileName)}" onclick="window.openScreenZoom(${s.profileId}, '${esc(s.profileName).replace(/'/g, '&#39;')}', this.src, ${JSON.stringify(s.url || '').replace(/"/g, '&quot;')})" />` : `<div class="screen-img" style="display:grid;place-items:center;color:#64748b">Đang tải khung hình...</div>`}
               <div class="screen-foot" title="${esc(s.url)}">${esc(s.title || s.url)}</div>
             </div>`,
           )
           .join('');
+        // Live-update Fullscreen Lightbox if Danny currently has a profile zoomed open!
+        if (zoomedMonitorProfileId && $('screenZoomModal') && !$('screenZoomModal').hidden) {
+          const cur = d.screens.find((x) => x.profileId === zoomedMonitorProfileId);
+          if (cur) {
+            if (cur.screenshot && $('zoomScreenImg')) $('zoomScreenImg').src = cur.screenshot;
+            if ($('zoomScreenUrl')) $('zoomScreenUrl').textContent = cur.url || '';
+          }
+        }
       }
     }
 

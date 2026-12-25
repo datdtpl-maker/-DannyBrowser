@@ -201,7 +201,7 @@ function computeWindowRect(slotIdx: number, mode: string, fp: FingerprintConfig)
   return { x: 40 + (slotIdx % 6) * 32, y: 40 + (slotIdx % 6) * 28, w: 1280, h: 820 };
 }
 
-async function applyCdpOverrides(page: Page, fp: FingerprintConfig): Promise<void> {
+async function applyCdpOverrides(page: Page, fp: FingerprintConfig, windowMode = 'tile'): Promise<void> {
   try {
     const cdp = await page.context().newCDPSession(page);
     // Keep desktop UA/Sec-CH-UA 100% consistent with real Chromium 141 binary (mismatched UA version breaks Google SIDCC!);
@@ -236,6 +236,18 @@ async function applyCdpOverrides(page: Page, fp: FingerprintConfig): Promise<voi
         })
         .catch(() => {});
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: fp.maxTouchPoints || 5 }).catch(() => {});
+    } else if (windowMode === 'hidden') {
+      // Prevent Windows 11 from clamping off-screen hidden windows to narrow mobile width (~480px)
+      const vw = Math.min(1440, Math.max(1280, fp.screenWidth || 1366));
+      const vh = Math.min(900, Math.max(768, fp.screenHeight || 820));
+      await cdp
+        .send('Emulation.setDeviceMetricsOverride', {
+          width: vw,
+          height: vh,
+          deviceScaleFactor: 1,
+          mobile: false,
+        })
+        .catch(() => {});
     }
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: buildStealthInitScript(fp) }).catch(() => {});
   } catch {}
@@ -528,7 +540,7 @@ export async function openProfile(
       await context.addInitScript(stealthScript).catch(() => {});
 
       const page = context.pages()[0] || (await context.newPage());
-      await applyCdpOverrides(page, fp);
+      await applyCdpOverrides(page, fp, mode);
 
       // Debounced auto-save + INSTANT auto-detection of Google Phone Verification even during manual login!
       let navSyncTimer: NodeJS.Timeout | null = null;
@@ -593,7 +605,7 @@ export async function openProfile(
 
       // Automatically apply CDP overrides & live cookie auto-save to every new tab opened manually or by scripts
       context.on('page', (newPage) => {
-        void applyCdpOverrides(newPage, fp);
+        void applyCdpOverrides(newPage, fp, mode);
         scheduleAuthCookieSync(newPage);
       });
 
