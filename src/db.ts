@@ -352,14 +352,13 @@ return { ok: true, profile: profile.name, fingerprint: fpCheck, headersPreview: 
     );
   }
 
-  // Ensure built-in "Auto Login Gmail" workflow exists on both fresh and upgraded DBs
-  const hasAutoLoginWf = db
-    .prepare(`SELECT id FROM workflows WHERE name = 'Auto Login Gmail (Email + Pass + Recovery + 2FA)'`)
-    .get() as { id?: number } | undefined;
-  if (!hasAutoLoginWf) {
+  // Ensure built-in "Auto Login Gmail" workflow exists and stays updated on both fresh and upgraded DBs
+  {
     const now = new Date().toISOString();
-    const autoLoginCode = `// Built-in Workflow: Auto Login Gmail (Email + Pass + Recovery Email + 2FA TOTP)
-// Dung sach se cho tai khoan da luu trong Profile; tu dung neu Google yeu cau CAPTCHA/SMS/Thiet bi.
+    const wfName = 'Auto Login Gmail (Email + Pass + Recovery + 2FA)';
+    const wfDesc =
+      'Tự động đăng nhập Gmail cho các profile đã nhập sẵn Email/Pass/Recovery/2FA; tự lưu cookies và dừng an toàn nếu gặp CAPTCHA hoặc xác minh SĐT.';
+    const autoLoginCode = `// Built-in Workflow: Auto Login Gmail v2 (Email + Pass + Recovery Email + 2FA TOTP, EN/VI)
 const email = (profile.account_email || '').trim();
 const password = (profile.account_password || '').trim();
 const totpSecret = (profile.totp_secret || '').trim();
@@ -373,7 +372,7 @@ if (!email || !password) {
 log('Kiểm tra phiên hiện tại trên Google cho ' + email + '...');
 await page.goto('https://www.google.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
 await sleep(1800);
-const alreadyIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]')));
+const alreadyIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]'))).catch(() => false);
 if (alreadyIn) {
   log('✅ Tài khoản đã đăng nhập sẵn — bỏ qua');
   return { ok: true, skipped: true, email };
@@ -382,93 +381,148 @@ if (alreadyIn) {
 await page.goto('https://accounts.google.com/ServiceLogin?hl=en', { waitUntil: 'domcontentloaded', timeout: 30000 });
 await sleep(2200);
 
-const hasCaptcha = async () => {
+// Strictly check ONLY VISIBLE CAPTCHA challenges (never hidden Google DOM placeholders like hidden input[name="ca"]!)
+const hasVisibleCaptcha = async () => {
   return await page.evaluate(() => {
+    const isVis = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 30 && r.height > 16;
+    };
+    const capImg = document.querySelector('#captchaimg');
+    if (isVis(capImg)) return true;
+    const capInput = document.querySelector('input[name="ca"]:not([type="hidden"])');
+    if (isVis(capInput)) return true;
+    const bframes = document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"]');
+    for (const f of bframes) {
+      const r = f.getBoundingClientRect();
+      if (r.width > 120 && r.height > 120 && isVis(f)) return true;
+    }
     const txt = (document.body?.innerText || '').toLowerCase();
     return (
-      Boolean(document.querySelector('iframe[src*="recaptcha"], #captchaimg, input[name="ca"]')) ||
       txt.includes('type the text you hear or see') ||
+      txt.includes('nhập văn bản bạn nghe hoặc thấy') ||
       txt.includes('verify you are human') ||
       txt.includes('prove you’re not a robot')
     );
   }).catch(() => false);
 };
 
-// Step 1: Enter email (or pick from Account Chooser)
+// Step 1: Enter email (or click saved Account Chooser tile)
 const emailBox = page.locator('#identifierId, input[type="email"]').first();
-if (await emailBox.isVisible({ timeout: 8000 }).catch(() => false)) {
+if (await emailBox.isVisible({ timeout: 10000 }).catch(() => false)) {
+  log('Nhập Email: ' + email);
   await emailBox.click();
   await emailBox.fill('');
-  await emailBox.type(email, { delay: 35 });
-  await sleep(400);
-  await page.locator('#identifierNext button, button:has-text("Next")').first().click();
+  await emailBox.type(email, { delay: 25 });
+  await sleep(350);
+  const nextBtn = page.locator('#identifierNext button, button:has-text("Next"), button:has-text("Tiếp theo")').first();
+  if (await nextBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+    await nextBtn.click();
+  } else {
+    await page.keyboard.press('Enter');
+  }
 } else {
   const tile = page.locator('[data-identifier="' + email + '"]').first();
   if (await tile.isVisible({ timeout: 3000 }).catch(() => false)) {
+    log('Chọn tài khoản có sẵn: ' + email);
     await tile.click();
   }
 }
 
-await sleep(3200);
-if (await hasCaptcha()) {
-  throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA (dừng an toàn)');
+// Wait for Password box (up to 14s through proxy), while watching for real errors/visible CAPTCHA
+const passBox = page.locator('input[type="password"], input[name="Passwd"]').first();
+let passVisible = false;
+for (let w = 0; w < 14; w++) {
+  if (await passBox.isVisible().catch(() => false)) {
+    passVisible = true;
+    break;
+  }
+  if (await hasVisibleCaptcha()) {
+    throw new Error('Cần xác minh thủ công: Google hiển thị CAPTCHA (dừng an toàn)');
+  }
+  const curUrl = page.url();
+  if (curUrl.includes('/signin/rejected')) {
+    throw new Error('Google từ chối trình duyệt/IP (signin/rejected)');
+  }
+  const bodyTxt = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
+  if (
+    bodyTxt.includes("couldn't find your google account") ||
+    bodyTxt.includes('không tìm thấy tài khoản google') ||
+    bodyTxt.includes('was deleted') ||
+    bodyTxt.includes('đã bị xóa')
+  ) {
+    throw new Error('Tài khoản không tồn tại hoặc đã bị xóa');
+  }
+  await sleep(1000);
 }
-
-const bodyAfterEmail = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
-if (page.url().includes('/signin/rejected')) {
-  throw new Error('Google từ chối trình duyệt/IP (signin/rejected)');
-}
-if (bodyAfterEmail.includes("couldn't find your google account") || bodyAfterEmail.includes('deleted')) {
-  throw new Error('Tài khoản không tồn tại hoặc đã bị xóa');
+if (!passVisible) {
+  throw new Error('Không thấy ô nhập mật khẩu (' + page.url().slice(0, 85) + ')');
 }
 
 // Step 2: Enter password
-const passBox = page.locator('input[type="password"], input[name="Passwd"]').first();
-if (!(await passBox.isVisible({ timeout: 10000 }).catch(() => false))) {
-  if (await hasCaptcha()) throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA');
-  throw new Error('Không thấy ô nhập mật khẩu (' + page.url().slice(0, 80) + ')');
-}
+log('Nhập mật khẩu...');
 await passBox.click();
 await passBox.fill('');
-await passBox.type(password, { delay: 35 });
+await passBox.type(password, { delay: 25 });
 await sleep(400);
-await page.locator('#passwordNext button, button:has-text("Next")').first().click();
-await sleep(3800);
+const passNext = page.locator('#passwordNext button, button:has-text("Next"), button:has-text("Tiếp theo")').first();
+if (await passNext.isVisible({ timeout: 2000 }).catch(() => false)) {
+  await passNext.click();
+} else {
+  await page.keyboard.press('Enter');
+}
+await sleep(3500);
 
-// Step 3: Handle up to 5 post-password transitions (2FA TOTP, Recovery Email confirm, interstitials)
-for (let step = 0; step < 5; step++) {
+// Step 3: Handle up to 8 post-password transitions (2FA TOTP, Recovery Email confirm, EN/VI prompts)
+for (let step = 0; step < 8; step++) {
   const curUrl = page.url();
   const txt = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
 
-  if (txt.includes('wrong password') || txt.includes('try again or click forgot password')) {
+  if (
+    txt.includes('wrong password') ||
+    txt.includes('mật khẩu không chính xác') ||
+    txt.includes('try again or click forgot password')
+  ) {
     throw new Error('Sai mật khẩu Google');
   }
-  if (txt.includes('your account has been disabled') || txt.includes('account disabled')) {
+  if (
+    txt.includes('your account has been disabled') ||
+    txt.includes('tài khoản của bạn đã bị vô hiệu hóa') ||
+    curUrl.includes('disabled/explanation')
+  ) {
     throw new Error('Tài khoản đã bị vô hiệu hóa (Disabled)');
   }
-  if (await hasCaptcha()) {
-    throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA');
+  if (await hasVisibleCaptcha()) {
+    throw new Error('Cần xác minh thủ công: Google hiển thị CAPTCHA');
   }
   if (/^https:\\/\\/(myaccount\\.google\\.com|www\\.google\\.com|mail\\.google\\.com)/i.test(curUrl)) {
+    log('Đã vào trang chính Google: ' + curUrl.slice(0, 65));
     break;
   }
 
   // 2FA Authenticator TOTP
   const totpInput = page.locator('#totpPin, input[name="totpPin"]').first();
-  if (await totpInput.isVisible({ timeout: 1200 }).catch(() => false)) {
+  if (await totpInput.isVisible({ timeout: 1000 }).catch(() => false)) {
     if (!totpSecret) throw new Error('Tài khoản yêu cầu 2FA TOTP nhưng profile chưa có mã secret');
     const otp = profile.getTotp(totpSecret);
     if (!otp.valid) throw new Error('Mã 2FA secret không hợp lệ');
     log('Nhập mã 2FA TOTP cho ' + email + '...');
     await totpInput.fill(otp.code);
-    await page.locator('#totpNext button, button:has-text("Next")').first().click();
+    const tNext = page.locator('#totpNext button, button:has-text("Next"), button:has-text("Tiếp theo")').first();
+    if (await tNext.isVisible({ timeout: 1500 }).catch(() => false)) await tNext.click();
+    else await page.keyboard.press('Enter');
     await sleep(3800);
     continue;
   }
 
-  // Challenge selection -> click "Confirm your recovery email" if available
+  // Challenge selection -> click "Confirm your recovery email" (EN/VI) if available
   if (curUrl.includes('challenge/selection')) {
-    const recChoice = page.locator('[data-challengetype="12"], div[role="link"]:has-text("Confirm your recovery email"), li:has-text("Confirm your recovery email")').first();
+    const recChoice = page.locator(
+      '[data-challengetype="12"], div[role="link"]:has-text("Confirm your recovery email"), li:has-text("Confirm your recovery email"), div[role="link"]:has-text("Xác nhận email khôi phục"), li:has-text("Xác nhận email khôi phục")'
+    ).first();
     if (await recChoice.isVisible({ timeout: 1500 }).catch(() => false) && recoveryEmail) {
       log('Chọn xác nhận Email khôi phục...');
       await recChoice.click();
@@ -480,53 +534,70 @@ for (let step = 0; step < 5; step++) {
 
   // Confirm recovery email input
   const recInput = page.locator('#knowledge-preregistered-email-response, input[name="knowledgePreregisteredEmailResponse"]').first();
-  if (await recInput.isVisible({ timeout: 1200 }).catch(() => false)) {
+  if (await recInput.isVisible({ timeout: 1000 }).catch(() => false)) {
     if (!recoveryEmail) throw new Error('Google yêu cầu nhập Email khôi phục nhưng profile chưa có');
     log('Nhập Email khôi phục: ' + recoveryEmail);
     await recInput.fill(recoveryEmail);
-    await page.locator('button:has-text("Next")').first().click();
+    const rNext = page.locator('button:has-text("Next"), button:has-text("Tiếp theo")').first();
+    if (await rNext.isVisible({ timeout: 1500 }).catch(() => false)) await rNext.click();
+    else await page.keyboard.press('Enter');
     await sleep(3800);
     continue;
   }
 
-  // Phone verification / Device prompt / Code sent to email
-  if (curUrl.includes('challenge/iap') || curUrl.includes('challenge/ipp') || curUrl.includes('challenge/dp') || curUrl.includes('challenge/ootp')) {
+  // Phone verification / Device prompt / One-time code sent to email
+  if (
+    curUrl.includes('challenge/iap') ||
+    curUrl.includes('challenge/ipp') ||
+    curUrl.includes('challenge/dp') ||
+    curUrl.includes('challenge/ootp') ||
+    curUrl.includes('challenge/az') ||
+    curUrl.includes('idvreenable')
+  ) {
     throw new Error('Cần xác minh thủ công: SĐT / Thiết bị / Mã xác thực');
   }
 
-  // Standard post-login prompts (Passkey, Recovery info, Chrome sync, Terms)
-  const dismissBtn = page.locator('button:has-text("Not now"), button:has-text("Skip"), button:has-text("Confirm"), button:has-text("Continue"), button:has-text("I understand"), button:has-text("Save")').first();
+  // Standard post-login prompts (Passkey, Recovery info, Chrome sync, Terms — EN & VI)
+  const dismissBtn = page.locator(
+    'button:has-text("Not now"), button:has-text("Để sau"), button:has-text("Không phải bây giờ"), button:has-text("Skip"), button:has-text("Bỏ qua"), button:has-text("Confirm"), button:has-text("Xác nhận"), button:has-text("Continue"), button:has-text("Tiếp tục"), button:has-text("I understand"), button:has-text("Tôi hiểu"), button:has-text("Accept"), button:has-text("Save"), button:has-text("Lưu"), input[name="confirm"], a:has-text("Not now")'
+  ).first();
   if (await dismissBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
+    log('Bỏ qua hộp thoại sau đăng nhập...');
     await dismissBtn.click().catch(() => {});
-    await sleep(2800);
+    await sleep(3000);
     continue;
   }
 
-  await sleep(1800);
+  await sleep(2200);
 }
 
-// Final verification on google.com
+// Final verification on google.com + wait briefly for SIDCC / __Secure-1PSIDTS cookies to flush
 await page.goto('https://www.google.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
-await sleep(2200);
-const okSignedIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]')));
+await page.waitForSelector('a[href*="SignOutOptions"]', { timeout: 10000 }).catch(() => {});
+await sleep(2000);
+const okSignedIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]'))).catch(() => false);
 if (!okSignedIn) {
-  throw new Error('Chưa hoàn tất đăng nhập (trang hiện tại: ' + page.url().slice(0, 75) + ')');
+  throw new Error('Chưa hoàn tất đăng nhập (trang cuối: ' + page.url().slice(0, 80) + ')');
 }
 
-log('✅ Đăng nhập Google thành công & chuẩn bị lưu cookies cho ' + email);
+log('✅ Đăng nhập Google thành công & đang lưu sạch cookies cho ' + email);
 return { ok: true, email, loggedIn: true };`;
-    db.prepare(
-      `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      'Auto Login Gmail (Email + Pass + Recovery + 2FA)',
-      'Tự động đăng nhập Gmail cho các profile đã nhập sẵn Email/Pass/Recovery/2FA; tự lưu cookies và dừng an toàn nếu gặp CAPTCHA hoặc xác minh SĐT.',
-      'code',
-      autoLoginCode,
-      '[]',
-      'Account',
-      now,
-      now,
-    );
+
+    const existingAutoWf = db
+      .prepare(`SELECT id FROM workflows WHERE name = ?`)
+      .get(wfName) as { id?: number } | undefined;
+    if (!existingAutoWf?.id) {
+      db.prepare(
+        `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(wfName, wfDesc, 'code', autoLoginCode, '[]', 'Account', now, now);
+    } else {
+      db.prepare(`UPDATE workflows SET description = ?, code = ?, updated_at = ? WHERE id = ?`).run(
+        wfDesc,
+        autoLoginCode,
+        now,
+        existingAutoWf.id,
+      );
+    }
   }
 
   dbInstance = db;
