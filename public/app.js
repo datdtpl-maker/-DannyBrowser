@@ -268,13 +268,6 @@ function renderProfiles() {
                 : `<button class="btn btn-sm btn-success" onclick="window.openProf(${p.id})">Mở</button>`
             }
             <button type="button" class="btn-more" onclick="window.toggleRowMenu(event, ${p.id})" title="Thao tác khác">⋯</button>
-            <div class="action-menu" id="rowMenu_${p.id}" hidden>
-              <button onclick="window.editProf(${p.id});window.closeRowMenus()">Sửa thông tin & Vân tay</button>
-              <button onclick="window.openCookies(${p.id}, '${esc(p.name)}');window.closeRowMenus()">Quản lý Cookies (${p.cookies_count || 0})</button>
-              <button onclick="window.checkProfLogin(${p.id});window.closeRowMenus()">Kiểm tra login Gmail</button>
-              <button onclick="window.cloneProf(${p.id});window.closeRowMenus()">Nhân bản Profile</button>
-              <button class="danger" onclick="window.delProf(${p.id});window.closeRowMenus()">Xóa Profile</button>
-            </div>
           </div>
         </td>
       </tr>`;
@@ -1419,25 +1412,71 @@ if ($('btnCollapseSidebar')) {
   };
 }
 
+let openRowMenuProfileId = null;
+
+function ensureGlobalRowMenu() {
+  let el = document.getElementById('globalRowActionMenu');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'globalRowActionMenu';
+    el.className = 'action-menu';
+    el.hidden = true;
+    el.addEventListener('click', (e) => e.stopPropagation());
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
 window.closeRowMenus = () => {
-  document.querySelectorAll('.action-menu').forEach((m) => { m.hidden = true; });
+  openRowMenuProfileId = null;
+  const el = document.getElementById('globalRowActionMenu');
+  if (el) el.hidden = true;
 };
+
+window.markSingleStatus = async (id, status, label) => {
+  window.closeRowMenus();
+  try {
+    await api('/api/profiles/bulk-login-status', {
+      method: 'POST',
+      body: JSON.stringify({ profileIds: [id], status }),
+    });
+    toast(`Profile #${id} → ${label}`);
+    await loadProfiles();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
 window.toggleRowMenu = (ev, id) => {
   ev.stopPropagation();
-  const el = $(`rowMenu_${id}`);
-  if (!el) return;
-  const willOpen = el.hidden;
-  window.closeRowMenus();
-  if (willOpen) {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    el.hidden = false;
-    const menuW = 196;
-    const menuH = 195;
-    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.right - menuW));
-    const top = rect.bottom + menuH > window.innerHeight ? Math.max(10, rect.top - menuH - 6) : rect.bottom + 6;
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
+  const el = ensureGlobalRowMenu();
+  if (!el.hidden && openRowMenuProfileId === id) {
+    window.closeRowMenus();
+    return;
   }
+  const p = state.profiles.find((x) => x.id === id);
+  if (!p) return;
+  openRowMenuProfileId = id;
+  const safeName = esc(p.name).replace(/'/g, '&#39;');
+  el.innerHTML = `
+    <button type="button" onclick="window.closeRowMenus();window.editProf(${p.id})">Sửa thông tin &amp; Vân tay</button>
+    <button type="button" onclick="window.closeRowMenus();window.openCookies(${p.id}, '${safeName}')">Quản lý Cookies (${p.cookies_count || 0})</button>
+    <button type="button" onclick="window.closeRowMenus();window.checkProfLogin(${p.id})">Kiểm tra login Gmail</button>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_phone', '⚠ Cần SĐT')">Gắn trạng thái Cần SĐT</button>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_device', '📱 Duyệt thiết bị')">Gắn Duyệt thiết bị</button>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'dead_account', '✖ Lỗi / Chết')">Gắn Lỗi / Chết</button>
+    <button type="button" onclick="window.closeRowMenus();window.cloneProf(${p.id})">Nhân bản Profile</button>
+    <button type="button" class="danger" onclick="window.closeRowMenus();window.delProf(${p.id})">Xóa Profile</button>
+  `;
+  el.hidden = false;
+  const rect = ev.currentTarget.getBoundingClientRect();
+  const menuRect = el.getBoundingClientRect();
+  const menuW = Math.max(204, menuRect.width || 204);
+  const menuH = Math.max(240, menuRect.height || 260);
+  const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.right - menuW));
+  const top = rect.bottom + menuH + 8 > window.innerHeight ? Math.max(10, rect.top - menuH - 6) : rect.bottom + 6;
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
 };
 window.addEventListener('scroll', () => window.closeRowMenus(), true);
 document.addEventListener('click', () => window.closeRowMenus());
