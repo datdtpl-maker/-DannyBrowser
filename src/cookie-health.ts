@@ -95,7 +95,8 @@ export async function checkProfileCookieLiveHttp(profileId: number): Promise<Coo
 
   if (hasAuthCookies && header.length > 0) {
     try {
-      const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+      const activeMajor = String(getSetting('active_chrome_version', '159.0.8154.112')).match(/^(\d+)/)?.[1] || '159';
+      const ua = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${activeMajor}.0.0.0 Safari/537.36`;
       const res = await fetch('https://www.google.com/', {
         method: 'GET',
         headers: {

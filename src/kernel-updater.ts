@@ -67,18 +67,31 @@ export async function listInstalledKernels(): Promise<KernelEntry[]> {
   if (existsSync(BROWSER_ROOT)) {
     for (const d of readdirSync(BROWSER_ROOT, { withFileTypes: true })) {
       if (!d.isDirectory()) continue;
+      const baseDir = join(BROWSER_ROOT, d.name);
       const candidates = [
-        join(BROWSER_ROOT, d.name, 'Chrome-bin', 'chrome.exe'),
-        join(BROWSER_ROOT, d.name, 'chrome.exe'),
+        join(baseDir, 'Chrome-bin', 'chrome.exe'),
+        join(baseDir, 'chrome.exe'),
       ];
+      try {
+        for (const sub of readdirSync(baseDir, { withFileTypes: true })) {
+          if (!sub.isDirectory()) continue;
+          candidates.push(
+            join(baseDir, sub.name, 'chrome.exe'),
+            join(baseDir, sub.name, 'Chrome-bin', 'chrome.exe'),
+          );
+        }
+      } catch {}
       const exe = candidates.find((c) => existsSync(c));
       if (!exe || seen.has(exe.toLowerCase())) continue;
       seen.add(exe.toLowerCase());
       const ver = (await readExeVersion(exe)) || d.name.replace(/[^0-9.]/g, '') || '141.0.0.0';
       const major = majorFromVersion(ver);
+      const isUngoogled = exe.toLowerCase().includes('ungoogled-chromium');
       list.push({
         id: `app-${d.name}`,
-        label: `Anti-Detect Chromium ${major} (DannyBrowser)`,
+        label: isUngoogled
+          ? `Ungoogled-Chromium ${major} (DannyBrowser)`
+          : `Anti-Detect Chromium ${major} (DannyBrowser)`,
         major,
         version: ver,
         exePath: exe,
