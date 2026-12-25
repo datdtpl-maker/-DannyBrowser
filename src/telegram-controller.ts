@@ -83,7 +83,11 @@ async function tgApi(token: string, method: string, body?: Record<string, unknow
 
 const MAIN_KEYBOARD = {
   inline_keyboard: [
-    [{ text: '🚀 Bơm Traffic Web 1:1 (10 luồng • Proxy + Mạng nhà)', callback_data: 'db_pump_all' }],
+    [{ text: '🚀 Bơm Toàn Bộ (10 luồng • Proxy + Mạng nhà)', callback_data: 'db_pump_all' }],
+    [
+      { text: '💎 Bơm Core SEO (Acc Google Live)', callback_data: 'db_pump_live' },
+      { text: '🌱 Warm-up Profile Trắng', callback_data: 'db_warmup_guest' },
+    ],
     [
       { text: '⭐ Đánh giá Derma (Mới về • 37)', callback_data: 'db_review_derma' },
       { text: '💊 Đánh giá Pharma (Mới về • 37)', callback_data: 'db_review_pharma' },
@@ -278,7 +282,13 @@ function buildStyledHtmlRoundReport(meta: {
 </html>`;
 }
 
-async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: number[], threads: number, infinite: boolean) {
+async function runTrafficLoopFromTelegram(
+  chatId: number,
+  initialProfileIds: number[],
+  threads: number,
+  infinite: boolean,
+  poolMode: 'all' | 'live_only' | 'custom' = 'all',
+) {
   if (tgState.pumpActive) {
     await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy lệnh mới.' });
     return;
@@ -286,17 +296,31 @@ async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: num
   tgState.pumpActive = true;
   tgState.abortRequested = false;
   tgState.round = 0;
-  tgState.pumpLabel = infinite ? `Bơm Traffic Web 1:1 (${threads} luồng • Lặp liên tục)` : `Test ${initialProfileIds.length} Profile`;
+  tgState.pumpLabel =
+    poolMode === 'live_only'
+      ? `Bơm Core SEO Acc Google Live (${threads} luồng)`
+      : infinite
+      ? `Bơm Traffic Web 1:1 (${threads} luồng • Lặp liên tục)`
+      : `Test ${initialProfileIds.length} Profile`;
 
   try {
     do {
       tgState.round++;
-      const roundProfileIds = infinite
-        ? (() => {
-            const fresh = listProfiles().map((p) => p.id).sort((a, b) => a - b);
-            return fresh.length > 0 ? fresh : initialProfileIds;
-          })()
-        : initialProfileIds;
+      const roundProfileIds =
+        infinite && poolMode === 'live_only'
+          ? (() => {
+              const live = listProfiles()
+                .filter((p) => p.login_status === 'logged_in')
+                .map((p) => p.id)
+                .sort((a, b) => a - b);
+              return live.length > 0 ? live : initialProfileIds;
+            })()
+          : infinite && poolMode === 'all'
+          ? (() => {
+              const fresh = listProfiles().map((p) => p.id).sort((a, b) => a - b);
+              return fresh.length > 0 ? fresh : initialProfileIds;
+            })()
+          : initialProfileIds;
 
       tgState.completed = 0;
       tgState.total = roundProfileIds.length;
@@ -647,6 +671,95 @@ async function runNewArrivalReviewFromTelegram(chatId: number, site: 'derma' | '
   });
 }
 
+async function runGuestWarmupFromTelegram(chatId: number) {
+  if (tgState.pumpActive) {
+    await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy Warm-up.' });
+    return;
+  }
+  const all = listProfiles();
+  const guests = all
+    .filter((p) => (p.cookies_count || 0) < 25 && p.login_status !== 'logged_in' && p.login_status !== 'need_phone' && p.login_status !== 'need_device')
+    .map((p) => p.id)
+    .sort((a, b) => a - b);
+
+  if (guests.length === 0) {
+    await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '✅ Không còn profile trắng (<25 cookies) nào cần Warm-up.' });
+    return;
+  }
+
+  tgState.pumpActive = true;
+  tgState.abortRequested = false;
+  tgState.round = 1;
+  tgState.completed = 0;
+  tgState.total = guests.length;
+  tgState.pumpLabel = `Warm-up Profile Trắng (${guests.length} profile)`;
+
+  const threads = Math.min(5, guests.length);
+  const allProxies = listProxies();
+  const alive = allProxies.filter((p) => p.status === 'alive');
+  const pool = alive.length > 0 ? alive : allProxies;
+  const startedAt = Date.now();
+  let ok = 0;
+  let fail = 0;
+
+  try {
+    const msg = await tgApi(activeToken, 'sendMessage', {
+      chat_id: chatId,
+      parse_mode: 'HTML',
+      text: [
+        `<b>🌱 WARM-UP NUÔI COOKIE PROFILE TRẮNG (${guests.length} PROFILE)</b>`,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b> • Kịch bản: <code>profile-warmup-random.js</code>\n• 📋 Tiến độ: <b>0/${guests.length}</b> • đang khởi tạo...</blockquote>`,
+      ].join('\n'),
+    });
+    const msgId = Number(msg?.message_id || 0);
+    let cursor = 0;
+    const worker = async (wIdx: number) => {
+      if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3000));
+      const netOvr: NetworkOverride = wIdx < pool.length ? { mode: 'proxy', proxyId: pool[wIdx].id } : { mode: 'direct' };
+      while (!tgState.abortRequested && cursor < guests.length) {
+        const pid = guests[cursor++];
+        const res = await runCodexScriptOnDannyProfile({
+          scriptFile: 'profile-warmup-random.js',
+          profileId: pid,
+          windowMode: 'hidden',
+          closeAfter: true,
+          networkOverride: netOvr,
+        });
+        if (tgState.abortRequested) break;
+        tgState.completed++;
+        if (res.ok) ok++;
+        else fail++;
+        if (tgState.completed % 5 === 0 || tgState.completed === guests.length) {
+          await tgEditMessage(
+            chatId,
+            msgId,
+            [
+              `<b>🌱 WARM-UP NUÔI COOKIE PROFILE TRẮNG (${tgState.completed}/${guests.length})</b>`,
+              `━━━━━━━━━━━━━━━━━━━━`,
+              `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b>\n• 📈 Kết quả: 🟢 <b>${ok}</b> OK • 🔴 <b>${fail}</b> lỗi</blockquote>`,
+            ].join('\n'),
+          );
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: threads }, (_, i) => worker(i)));
+    const mins = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
+    await tgApi(activeToken, 'sendMessage', {
+      chat_id: chatId,
+      parse_mode: 'HTML',
+      text: [
+        `<b>✅ HOÀN TẤT WARM-UP PROFILE TRẮNG</b>`,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `<blockquote>• ⏱️ Thời gian: <b>${mins} phút</b>\n• 📈 Kết quả: 🟢 <b>${ok}/${guests.length}</b> profile đã tích cookie tự nhiên • 🔴 <b>${fail}</b> lỗi</blockquote>`,
+      ].join('\n'),
+    });
+  } finally {
+    tgState.pumpActive = false;
+    tgState.abortRequested = false;
+  }
+}
+
 async function handleTelegramUpdate(upd: any) {
   const msg = upd.message;
   const cb = upd.callback_query;
@@ -660,7 +773,19 @@ async function handleTelegramUpdate(upd: any) {
     if (data === 'db_pump_all') {
       const ids = listProfiles().map((p) => p.id).sort((a, b) => a - b);
       const targetIds = ids.length > 0 ? ids : Array.from({ length: 30 }, (_, i) => 37 + i);
-      void runTrafficLoopFromTelegram(chatId, targetIds, 10, true);
+      void runTrafficLoopFromTelegram(chatId, targetIds, 10, true, 'all');
+    } else if (data === 'db_pump_live') {
+      const liveIds = listProfiles()
+        .filter((p) => p.login_status === 'logged_in')
+        .map((p) => p.id)
+        .sort((a, b) => a - b);
+      if (liveIds.length === 0) {
+        await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Chưa có profile nào ở trạng thái Đã login.' });
+        return;
+      }
+      void runTrafficLoopFromTelegram(chatId, liveIds, 10, true, 'live_only');
+    } else if (data === 'db_warmup_guest') {
+      void runGuestWarmupFromTelegram(chatId);
     } else if (data === 'db_test_one') {
       const all = listProfiles();
       const firstId = all.find((p) => p.id === 37)?.id || all[0]?.id;
@@ -668,7 +793,7 @@ async function handleTelegramUpdate(upd: any) {
         await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: 'Chưa có profile nào — bấm Backup 1:1 từ Omnilogin trước nhé!' });
         return;
       }
-      void runTrafficLoopFromTelegram(chatId, [firstId], 1, false);
+      void runTrafficLoopFromTelegram(chatId, [firstId], 1, false, 'custom');
     } else if (data === 'db_review_derma') {
       void runNewArrivalReviewFromTelegram(chatId, 'derma');
     } else if (data === 'db_review_pharma') {

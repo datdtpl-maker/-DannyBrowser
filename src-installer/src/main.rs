@@ -1,4 +1,4 @@
-// Rust (Windows 11) — Standalone Native Setup Installer for DannyBrowser Studio v2.0
+// Rust (Windows 11) — Standalone Native Setup Installer for DannyBrowser Studio v2.5
 #![windows_subsystem = "windows"]
 
 use std::fs;
@@ -77,14 +77,14 @@ $ico = 'C:\DannyBrowser\icon.ico'
 $lnkDesktop = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\DannyBrowser Studio.lnk')
 $lnkDesktop.TargetPath = $exe
 $lnkDesktop.WorkingDirectory = 'C:\DannyBrowser'
-$lnkDesktop.Description = 'DannyBrowser Studio v2.0 — Native Rust Anti-Detect Browser'
+$lnkDesktop.Description = 'DannyBrowser Studio v2.5 — Native Rust Anti-Detect Browser'
 $lnkDesktop.IconLocation = $ico
 $lnkDesktop.Save()
 
 $lnkStart = $ws.CreateShortcut([Environment]::GetFolderPath('Programs') + '\DannyBrowser Studio.lnk')
 $lnkStart.TargetPath = $exe
 $lnkStart.WorkingDirectory = 'C:\DannyBrowser'
-$lnkStart.Description = 'DannyBrowser Studio v2.0 — Native Rust Anti-Detect Browser'
+$lnkStart.Description = 'DannyBrowser Studio v2.5 — Native Rust Anti-Detect Browser'
 $lnkStart.IconLocation = $ico
 $lnkStart.Save()
 
@@ -114,8 +114,8 @@ Copy-Item $kaPath "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\st
     let _ = Command::new(&app_exe).current_dir(install_dir).spawn();
 
     msg_box(
-        "Cài đặt thành công — DannyBrowser Studio v2.0",
-        "Đã cài đặt thành công ứng dụng Native Rust DannyBrowser Studio v2.0!\n\n• Ứng dụng: C:\\DannyBrowser\\DannyBrowserStudio.exe\n• Shortcut: Desktop & Start Menu\n• Tự khởi động ngầm cùng Windows: Đã bật\n• Web UI & MCP: http://127.0.0.1:45454\n\nỨng dụng đang tự động mở ngay bây giờ.",
+        "Cài đặt thành công — DannyBrowser Studio v2.5",
+        "Đã cài đặt thành công ứng dụng Native Rust DannyBrowser Studio v2.5!\n\n• Ứng dụng: C:\\DannyBrowser\\DannyBrowserStudio.exe\n• Shortcut: Desktop & Start Menu\n• Tự khởi động ngầm cùng Windows: Đã bật\n• Web UI & MCP: http://127.0.0.1:45454\n\nỨng dụng đang tự động mở ngay bây giờ.",
         0x40,
     );
 }

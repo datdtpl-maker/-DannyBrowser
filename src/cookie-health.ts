@@ -336,7 +336,21 @@ export function startRealtimeCookieMonitorLoop(): void {
     const last = getSetting('cookie_last_checked_at', '');
     const elapsedMin = last ? (Date.now() - new Date(last).getTime()) / 60_000 : 9999;
     if (elapsedMin >= intervalMin) {
-      void checkAllProfilesLiveHttp({ notifyTelegram: true }).catch(() => {});
+      // Only auto-check profiles that have live Gmail sessions or real auth cookies (skip blank guest/phone/dead profiles)
+      const targetIds = listProfiles()
+        .filter(
+          (p) =>
+            p.login_status === 'logged_in' ||
+            (Boolean(p.account_email) &&
+              (p.cookies_count || 0) >= 20 &&
+              p.login_status !== 'need_phone' &&
+              p.login_status !== 'need_device' &&
+              p.login_status !== 'dead_account'),
+        )
+        .map((p) => p.id);
+      if (targetIds.length > 0) {
+        void checkAllProfilesLiveHttp({ profileIds: targetIds, notifyTelegram: true }).catch(() => {});
+      }
     }
   }, 60_000);
 }
