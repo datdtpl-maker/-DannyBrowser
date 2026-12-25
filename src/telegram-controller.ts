@@ -165,25 +165,6 @@ const MAIN_KEYBOARD = {
   ],
 };
 
-function sendMainMenu(chatId: number, header?: string) {
-  const profCount = listProfiles().length;
-  const runCount = listRunningSessions().length;
-  const text = [
-    header || '<b>🖥️ DANNYBROWSER STUDIO — ĐIỀU KHIỂN TELEGRAM (1:1 OMNILOGIN)</b>',
-    `━━━━━━━━━━━━━━━━━━━━`,
-    `• 📦 Profile không giới hạn: <b>${profCount}</b> (đang mở: <b>${runCount}</b>)`,
-    `• ⚡ Engine: <b>DannyBrowser Chrome Anti-Detect</b> (độc lập, không cần Omnilogin)`,
-    `• 🎯 Logic 1:1: Bơm Derma & Pharma + Adaptive DOM v3 + Keyword-Hunter + DeepSeek AI`,
-    `• 🌐 Web UI: <code>http://127.0.0.1:45454</code>`,
-  ].join('\n');
-  return tgApi(activeToken, 'sendMessage', {
-    chat_id: chatId,
-    text,
-    parse_mode: 'HTML',
-    reply_markup: MAIN_KEYBOARD,
-  });
-}
-
 function escHtml(v: unknown): string {
   return String(v ?? '')
     .replace(/&/g, '&amp;')
@@ -192,15 +173,85 @@ function escHtml(v: unknown): string {
     .replace(/"/g, '&quot;');
 }
 
+function sanitizeTelegramHtml(raw: string): string {
+  // Preserve strictly valid Telegram Bot API HTML tags & escape stray '&' not part of an entity
+  return String(raw || '')
+    .replace(/&(?!amp;|lt;|gt;|quot;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;')
+    .replace(/<(?!\/?(b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|tg-spoiler|a)(\s|>))/gi, '&lt;');
+}
+
+function stripHtmlTags(raw: string): string {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"');
+}
+
+async function tgSendHtml(
+  chatId: number,
+  htmlText: string,
+  extra?: Record<string, unknown>,
+  tokenOverride?: string,
+): Promise<any> {
+  const token = tokenOverride || activeToken;
+  if (!token || !chatId) return null;
+  const clean = sanitizeTelegramHtml(htmlText);
+  try {
+    return await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      text: clean,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      ...(extra || {}),
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (/parse entities|can't find end|Unsupported start tag|Bad Request: can't parse/i.test(msg)) {
+      return await tgApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: stripHtmlTags(clean),
+        disable_web_page_preview: true,
+        ...(extra || {}),
+      }).catch(() => null);
+    }
+    throw err;
+  }
+}
+
+function sendMainMenu(chatId: number, header?: string) {
+  const profCount = listProfiles().length;
+  const liveCount = listProfiles().filter((p) => p.login_status === 'logged_in').length;
+  const runCount = listRunningSessions().length;
+  const text = [
+    header || '<b>🖥️ DANNYBROWSER STUDIO v2.5 — ĐIỀU KHIỂN TELEGRAM</b>',
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `<blockquote>• 📦 Tổng Profile: <b>${profCount}</b> (🟢 <b>${liveCount}</b> Live Google • ⚪ <b>${profCount - liveCount}</b> Rỗng/Mới)\n• 🌐 Đang mở: <b>${runCount}</b> trình duyệt • 🛡️ Auto-Heal: <b>ON</b>\n• ⚡ Phân luồng: <b>5 Proxy (Acc Live)</b> + <b>3 Mạng nhà (Rỗng)</b>\n• 🎯 Logic 1:1: Bơm Derma &amp; Pharma + Adaptive DOM v3 + Keyword-Hunter + DeepSeek AI\n• 🔗 Web UI: <code>http://127.0.0.1:45454</code></blockquote>`,
+  ].join('\n');
+  return tgSendHtml(chatId, text, { reply_markup: MAIN_KEYBOARD });
+}
+
 async function tgEditMessage(chatId: number, messageId: number, text: string): Promise<void> {
   if (!activeToken || !messageId) return;
+  const clean = sanitizeTelegramHtml(text);
   await tgApi(activeToken, 'editMessageText', {
     chat_id: chatId,
     message_id: messageId,
-    text,
+    text: clean,
     parse_mode: 'HTML',
     disable_web_page_preview: true,
-  }).catch(() => {});
+  }).catch(async (err: any) => {
+    const m = String(err?.message || '');
+    if (/parse entities|can't find end|Unsupported start tag/i.test(m)) {
+      await tgApi(activeToken, 'editMessageText', {
+        chat_id: chatId,
+        message_id: messageId,
+        text: stripHtmlTags(clean),
+        disable_web_page_preview: true,
+      }).catch(() => {});
+    }
+  });
 }
 
 async function tgSendHtmlReportDocument(chatId: number, fileName: string, htmlContent: string, caption: string): Promise<void> {
@@ -212,7 +263,7 @@ async function tgSendHtmlReportDocument(chatId: number, fileName: string, htmlCo
 
   const form = new FormData();
   form.append('chat_id', String(chatId));
-  form.append('caption', caption);
+  form.append('caption', sanitizeTelegramHtml(caption));
   form.append('parse_mode', 'HTML');
   form.append('document', new Blob([htmlContent], { type: 'text/html; charset=utf-8' }), fileName);
 
@@ -267,14 +318,25 @@ function buildStyledHtmlRoundReport(meta: {
   rows: RoundProfileRow[];
 }): string {
   const passRate = meta.totalProfiles > 0 ? Math.round((meta.okCount / meta.totalProfiles) * 100) : 0;
+  const fmtChannel = (ch: string) => {
+    if (ch === 'google_organic') return 'Google Organic';
+    if (ch === 'direct_brand') return 'Direct / Brand';
+    if (ch === 'lỗi') return 'Lỗi phiên';
+    return ch || '—';
+  };
+  const slotClass = (tag: string) => {
+    if (/ChromeMáy/i.test(tag)) return 'b-amber';
+    if (/Proxy/i.test(tag)) return 'b-purple';
+    return 'b-blue';
+  };
   const rowsHtml = meta.rows
     .map(
-      (r) => `<tr>
-        <td><strong>#${r.profileId}</strong> ${escHtml(r.profileName)}</td>
-        <td><span class="badge ${r.slotTag === 'Direct' ? 'b-blue' : 'b-purple'}">${escHtml(r.slotTag)}</span></td>
+      (r) => `<tr data-status="${r.ok ? 'ok' : 'fail'}" data-slot="${/ChromeMáy/i.test(r.slotTag) ? 'syschrome' : /Proxy/i.test(r.slotTag) ? 'proxy' : 'direct'}">
+        <td><strong>#${r.profileId}</strong> <span class="muted">${escHtml(r.profileName)}</span></td>
+        <td><span class="badge ${slotClass(r.slotTag)}">${escHtml(r.slotTag)}</span></td>
         <td><span class="badge ${r.ok ? 'b-green' : 'b-red'}">${r.ok ? 'OK' : 'LỖI'}</span></td>
-        <td>${r.ok ? `${escHtml(r.dermaChannel)} • R${r.dermaRank || '-'} • ${r.dermaPages}p<div class="sub">${escHtml(r.dermaKeyword)}</div>` : `<span class="err">${escHtml(r.error || '')}</span>`}</td>
-        <td>${r.ok ? `${escHtml(r.pharmaChannel)} • R${r.pharmaRank || '-'} • ${r.pharmaPages}p<div class="sub">${escHtml(r.pharmaKeyword)}</div>` : '—'}</td>
+        <td>${r.ok ? `<b>${escHtml(fmtChannel(r.dermaChannel))}</b> • R${r.dermaRank || '-'} • <b>${r.dermaPages}</b> trang<div class="sub">${escHtml(r.dermaKeyword)}</div>` : `<span class="err">${escHtml(r.error || '')}</span>`}</td>
+        <td>${r.ok ? `<b>${escHtml(fmtChannel(r.pharmaChannel))}</b> • R${r.pharmaRank || '-'} • <b>${r.pharmaPages}</b> trang<div class="sub">${escHtml(r.pharmaKeyword)}</div>` : '—'}</td>
         <td class="mono">${r.elapsedSec}s</td>
       </tr>`,
     )
@@ -285,60 +347,95 @@ function buildStyledHtmlRoundReport(meta: {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Báo Cáo Bơm Traffic Vòng ${meta.round} — DannyBrowser Studio</title>
+<title>Báo Cáo Bơm Traffic Vòng ${meta.round} — DannyBrowser Studio v2.5</title>
 <style>
-  :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; --green:#10b981; --blue:#38bdf8; --red:#ef4444; --purple:#a78bfa; --amber:#f59e0b; }
-  * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif; }
-  body { background:radial-gradient(circle at top right,#172554,#0b1120 55%); color:var(--text); padding:24px; line-height:1.5; }
-  .wrap { max-width:1180px; margin:0 auto; }
-  .head { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; margin-bottom:20px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+  :root { --bg:#070d1a; --card:rgba(15,23,42,.86); --border:rgba(148,163,184,.16); --text:#f8fafc; --muted:#94a3b8; --green:#10b981; --blue:#38bdf8; --red:#f87171; --purple:#a78bfa; --amber:#fbbf24; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif; }
+  body { background:radial-gradient(ellipse at top right,#172554 0%,#070d1a 58%); color:var(--text); padding:20px; line-height:1.5; min-height:100vh; }
+  .wrap { max-width:1220px; margin:0 auto; }
+  .head { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px; margin-bottom:20px; padding-bottom:16px; border-bottom:1px solid var(--border); }
   h1 { font-size:22px; font-weight:700; letter-spacing:-0.02em; }
-  .meta { color:var(--muted); font-size:13px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin-bottom:18px; }
-  .kpi { background:rgba(17,24,39,.88); border:1px solid var(--border); border-radius:14px; padding:14px 16px; }
-  .kpi .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600; }
-  .kpi .val { font-size:24px; font-weight:700; margin-top:4px; }
-  .kpi .note { font-size:12px; color:var(--muted); margin-top:4px; }
+  .meta { color:var(--muted); font-size:13px; margin-top:4px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin-bottom:18px; }
+  .kpi { background:var(--card); backdrop-filter:blur(12px); border:1px solid var(--border); border-radius:16px; padding:16px 18px; box-shadow:0 10px 30px rgba(0,0,0,.28); }
+  .kpi .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:700; }
+  .kpi .val { font-size:26px; font-weight:800; margin-top:6px; letter-spacing:-0.02em; }
+  .kpi .note { font-size:12px; color:var(--muted); margin-top:5px; }
   .c-green { color:var(--green); } .c-blue { color:var(--blue); } .c-amber { color:var(--amber); } .c-purple { color:var(--purple); }
-  .panel { background:rgba(17,24,39,.88); border:1px solid var(--border); border-radius:14px; overflow:hidden; margin-bottom:18px; }
-  .panel-head { padding:12px 16px; border-bottom:1px solid var(--border); font-weight:600; font-size:14px; display:flex; justify-content:space-between; }
-  table { width:100%; border-collapse:collapse; font-size:12.5px; }
-  th { text-align:left; padding:10px 12px; color:var(--muted); font-size:11px; text-transform:uppercase; background:rgba(30,41,59,.6); border-bottom:1px solid var(--border); }
-  td { padding:10px 12px; border-bottom:1px solid rgba(31,41,55,.7); vertical-align:top; }
-  tr:hover td { background:rgba(56,189,248,.05); }
-  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:11px; font-weight:700; }
-  .b-green { background:rgba(16,185,129,.16); color:var(--green); }
-  .b-red { background:rgba(239,68,68,.16); color:var(--red); }
-  .b-blue { background:rgba(56,189,248,.16); color:var(--blue); }
-  .b-purple { background:rgba(167,139,250,.16); color:var(--purple); }
-  .sub { font-size:11.5px; color:var(--muted); margin-top:2px; }
+  .panel { background:var(--card); backdrop-filter:blur(12px); border:1px solid var(--border); border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,.28); }
+  .panel-head { padding:14px 16px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+  .panel-title { font-weight:700; font-size:14px; }
+  .filters { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .fbtn { background:rgba(30,41,59,.75); color:var(--muted); border:1px solid var(--border); border-radius:99px; padding:5px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:.15s; }
+  .fbtn:hover, .fbtn.active { background:#0284c7; color:#fff; border-color:#38bdf8; }
+  .search { background:rgba(15,23,42,.9); color:var(--text); border:1px solid var(--border); border-radius:99px; padding:5px 12px; font-size:12px; outline:none; min-width:180px; }
+  .search:focus { border-color:#38bdf8; }
+  .tbl-wrap { width:100%; overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; min-width:780px; }
+  th { text-align:left; padding:11px 12px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; background:rgba(30,41,59,.65); border-bottom:1px solid var(--border); }
+  td { padding:11px 12px; border-bottom:1px solid rgba(30,41,59,.75); vertical-align:top; }
+  tr:hover td { background:rgba(56,189,248,.06); }
+  .badge { display:inline-block; padding:3px 9px; border-radius:99px; font-size:11px; font-weight:700; white-space:nowrap; }
+  .b-green { background:rgba(16,185,129,.18); color:var(--green); }
+  .b-red { background:rgba(248,113,113,.18); color:var(--red); }
+  .b-blue { background:rgba(56,189,248,.18); color:var(--blue); }
+  .b-purple { background:rgba(167,139,250,.18); color:var(--purple); }
+  .b-amber { background:rgba(251,191,36,.18); color:var(--amber); }
+  .muted { color:var(--muted); font-size:11.5px; }
+  .sub { font-size:11.5px; color:var(--muted); margin-top:3px; max-width:340px; word-break:break-word; }
   .err { color:#fca5a5; font-size:11.5px; }
-  .mono { font-family:ui-monospace,Consolas,monospace; }
+  .mono { font-family:ui-monospace,Consolas,monospace; white-space:nowrap; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="head">
     <div>
-      <h1>Báo Cáo Bơm Traffic — Vòng ${meta.round} (DannyBrowser Studio)</h1>
-      <div class="meta">Thời gian: ${escHtml(meta.durationStr)} • ${meta.threads} luồng (${meta.proxySlotCount} Proxy + ${meta.directSlotCount} Direct) • Xuất lúc ${new Date().toLocaleString('vi-VN')}</div>
+      <h1>Báo Cáo Bơm Traffic — Vòng ${meta.round} (DannyBrowser Studio v2.5)</h1>
+      <div class="meta">Thời gian: ${escHtml(meta.durationStr)} • ${meta.threads} luồng (${meta.proxySlotCount} Proxy + ${meta.directSlotCount} Mạng nhà) • Xuất lúc ${new Date().toLocaleString('vi-VN')}</div>
     </div>
-    <div class="badge b-green">Tỷ lệ thành công: ${passRate}% (${meta.okCount}/${meta.totalProfiles})</div>
+    <div class="badge ${passRate >= 85 ? 'b-green' : passRate >= 60 ? 'b-amber' : 'b-red'}">Tỷ lệ thành công: ${passRate}% (${meta.okCount}/${meta.totalProfiles})</div>
   </div>
   <div class="grid">
-    <div class="kpi"><div class="lbl">Kết quả tổng</div><div class="val c-green">${meta.okCount} / ${meta.totalProfiles}</div><div class="note">Proxy OK: ${meta.proxyOk} • Direct OK: ${meta.directOk} • Lỗi: ${meta.failCount}</div></div>
-    <div class="kpi"><div class="lbl">Khải Hoàn Derma</div><div class="val c-blue">${meta.dermaSessions} phiên</div><div class="note">${meta.dermaPages} trang • Google: ${meta.dermaGoogle} (${meta.dermaOrganicFound} trúng SERP) • Direct: ${meta.dermaDirect}</div></div>
-    <div class="kpi"><div class="lbl">Khải Hoàn Pharma</div><div class="val c-purple">${meta.pharmaSessions} phiên</div><div class="note">${meta.pharmaPages} trang • Google: ${meta.pharmaGoogle} (${meta.pharmaOrganicFound} trúng SERP) • Direct: ${meta.pharmaDirect}</div></div>
+    <div class="kpi"><div class="lbl">Kết quả tổng</div><div class="val c-green">${meta.okCount} / ${meta.totalProfiles}</div><div class="note">Proxy OK: ${meta.proxyOk} • Mạng nhà OK: ${meta.directOk} • Lỗi: ${meta.failCount}</div></div>
+    <div class="kpi"><div class="lbl">Khải Hoàn Derma</div><div class="val c-blue">${meta.dermaSessions} phiên • ${meta.dermaPages} trang</div><div class="note">Google: ${meta.dermaGoogle} (${meta.dermaOrganicFound} trúng SERP) • Direct: ${meta.dermaDirect}</div></div>
+    <div class="kpi"><div class="lbl">Khải Hoàn Pharma</div><div class="val c-purple">${meta.pharmaSessions} phiên • ${meta.pharmaPages} trang</div><div class="note">Google: ${meta.pharmaGoogle} (${meta.pharmaOrganicFound} trúng SERP) • Direct: ${meta.pharmaDirect}</div></div>
     <div class="kpi"><div class="lbl">SEO &amp; Tương tác DOM</div><div class="val c-amber">${meta.reviewsEngaged + meta.eeatVisited + meta.breadcrumbClicks}</div><div class="note">Review: ${meta.reviewsEngaged} • E-E-A-T: ${meta.eeatVisited} • Breadcrumb: ${meta.breadcrumbClicks}</div></div>
   </div>
   <div class="panel">
-    <div class="panel-head"><span>Chi tiết từng Profile (${meta.rows.length} phiên đã ghi nhận)</span><span>Derma &amp; Pharma</span></div>
-    <table>
-      <thead><tr><th>Profile</th><th>Kênh mạng</th><th>KQ</th><th>Khải Hoàn Derma</th><th>Khải Hoàn Pharma</th><th>TG</th></tr></thead>
-      <tbody>${rowsHtml || '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:24px">Chưa có dữ liệu phiên.</td></tr>'}</tbody>
-    </table>
+    <div class="panel-head">
+      <div class="panel-title">Chi tiết từng Profile (${meta.rows.length} phiên đã ghi nhận)</div>
+      <div class="filters">
+        <button class="fbtn active" onclick="f('all',this)">Tất cả</button>
+        <button class="fbtn" onclick="f('ok',this)">OK (${meta.okCount})</button>
+        <button class="fbtn" onclick="f('fail',this)">Lỗi (${meta.failCount})</button>
+        <button class="fbtn" onclick="f('proxy',this)">Proxy</button>
+        <button class="fbtn" onclick="f('direct',this)">Mạng nhà</button>
+        <button class="fbtn" onclick="f('syschrome',this)">Chrome Máy</button>
+        <input class="search" placeholder="Tìm ID, từ khóa..." oninput="s(this.value)" />
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Profile</th><th>Kênh mạng</th><th>KQ</th><th>Khải Hoàn Derma</th><th>Khải Hoàn Pharma</th><th>TG</th></tr></thead>
+        <tbody id="tb">${rowsHtml || '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:24px">Chưa có dữ liệu phiên.</td></tr>'}</tbody>
+      </table>
+    </div>
   </div>
 </div>
+<script>
+let mode='all', q='';
+function apply(){
+  document.querySelectorAll('#tb tr').forEach(tr=>{
+    const st=tr.dataset.status||'', sl=tr.dataset.slot||'', txt=tr.innerText.toLowerCase();
+    const mOk = mode==='all' || mode===st || mode===sl;
+    const qOk = !q || txt.includes(q);
+    tr.style.display = (mOk && qOk) ? '' : 'none';
+  });
+}
+function f(m,btn){ mode=m; document.querySelectorAll('.fbtn').forEach(b=>b.classList.remove('active')); btn.classList.add('active'); apply(); }
+function s(v){ q=(v||'').toLowerCase().trim(); apply(); }
+</script>
 </body>
 </html>`;
 }
@@ -466,15 +563,14 @@ async function runTrafficLoopFromTelegram(
           ? `${proxySlotCount} Proxy riêng (100% Acc Live)`
           : `${proxySlotCount} Proxy (Live:${liveIdsInRound.length}) + ${directSlotCount} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
 
-      const progressMsg = await tgApi(activeToken, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: [
+      const progressMsg = await tgSendHtml(
+        chatId,
+        [
           `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
           `━━━━━━━━━━━━━━━━━━━━`,
-          `<blockquote>• 📋 Tổng vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 🛡️ Chống lỗi: Profile dính CAPTCHA tự ép sang <b>Chrome máy tính + Mạng nhà</b> (chạy xuyên suốt)\n• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)\n• ⏳ Tiến độ: <b>0/${roundProfileIds.length}</b> • đang khởi tạo trình duyệt...</blockquote>`,
+          `<blockquote>• 📋 Tổng vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng</b> (${escHtml(networkModeLabel)})\n• 🛡️ Chống lỗi: Profile dính CAPTCHA tự ép sang <b>Chrome máy tính + Mạng nhà</b> (chạy xuyên suốt)\n• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)\n• ⏳ Tiến độ: <b>0/${roundProfileIds.length}</b> • đang khởi tạo trình duyệt...</blockquote>`,
         ].join('\n'),
-      });
+      );
       const progressMsgId = Number(progressMsg?.message_id || 0);
 
       const activeRunning = new Map<number, string>();
@@ -624,8 +720,10 @@ async function runTrafficLoopFromTelegram(
           const pPages = Number(p.siteAudit?.visitedPages?.length || p.pagesVisited || p.pages || 0);
           const dRank = Number(d.googleRank || 0);
           const pRank = Number(p.googleRank || 0);
-          const dCh = String(d.trafficChannel || 'organic');
-          const pCh = String(p.trafficChannel || 'organic');
+          const dOkSite = !d.error && Boolean(d.siteAudit || d.keyword || dPages > 0);
+          const pOkSite = !p.error && Boolean(p.siteAudit || p.keyword || pPages > 0);
+          const dCh = dOkSite ? String(d.trafficChannel || 'direct_brand') : 'lỗi';
+          const pCh = pOkSite ? String(p.trafficChannel || 'direct_brand') : 'lỗi';
 
           if (res.ok) {
             okCount++;
@@ -634,7 +732,7 @@ async function runTrafficLoopFromTelegram(
             if (usedSysChrome) sysChromeRescued++;
             if (usedOvr.mode === 'proxy') proxyOk++;
             else directOk++;
-            if (d.keyword || dPages > 0 || d.siteAudit) {
+            if (dOkSite) {
               dermaSessions++;
               dermaPages += dPages;
               if (dCh === 'direct_brand') dermaDirect++;
@@ -643,7 +741,7 @@ async function runTrafficLoopFromTelegram(
                 if (dRank > 0 || d.targetResult?.url) dermaOrganicFound++;
               }
             }
-            if (p.keyword || pPages > 0 || p.siteAudit) {
+            if (pOkSite) {
               pharmaSessions++;
               pharmaPages += pPages;
               if (pCh === 'direct_brand') pharmaDirect++;
@@ -698,15 +796,14 @@ async function runTrafficLoopFromTelegram(
               writeAutoHealAlert(alertPayload);
               appendPumpLog(`[AUTO-GUARD] PAUSED PUMP (${alertPayload.incidentId}): ${guardReason}`);
               void closeAllProfiles().catch(() => {});
-              void tgApi(activeToken, 'sendMessage', {
-                chat_id: chatId,
-                parse_mode: 'HTML',
-                text: [
+              void tgSendHtml(
+                chatId,
+                [
                   `<b>🛡️ AUTO-GUARD PHÁT HIỆN LỖI — TẠM DỪNG ĐỂ TỰ HỒI PHỤC</b>`,
                   `━━━━━━━━━━━━━━━━━━━━`,
-                  `<blockquote>• 🆔 Mã sự cố: <code>${alertPayload.incidentId}</code>\n• ⚠️ Lý do: ${escHtml(guardReason)}\n• 📊 Tiến độ trước khi dừng: 🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi (${tgState.completed}/${roundProfileIds.length})\n• 🤖 Trạng thái: Đã gửi log sự cố sang <b>Agent Danny Watchdog</b> — hệ thống sẽ tự sửa lỗi và tự chạy bơm lại rồi báo cáo Danny.</blockquote>`,
+                  `<blockquote>• 🆔 Mã sự cố: <code>${escHtml(alertPayload.incidentId)}</code>\n• ⚠️ Lý do: ${escHtml(guardReason)}\n• 📊 Tiến độ trước khi dừng: 🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi (${tgState.completed}/${roundProfileIds.length})\n• 🤖 Trạng thái: Đã gửi log sự cố sang <b>Agent Danny Watchdog</b> — hệ thống sẽ tự sửa lỗi và tự chạy bơm lại rồi báo cáo Danny.</blockquote>`,
                 ].join('\n'),
-              }).catch(() => {});
+              ).catch(() => {});
             }
           }
 
@@ -731,15 +828,14 @@ async function runTrafficLoopFromTelegram(
           await updateLiveProgressCard(tgState.completed % 5 === 0);
           if (tgState.completed > 0 && tgState.completed % 20 === 0 && tgState.completed < roundProfileIds.length) {
             const recentFail = failedSummary.slice(-6).join(', ');
-            await tgApi(activeToken, 'sendMessage', {
-              chat_id: chatId,
-              parse_mode: 'HTML',
-              text: [
+            await tgSendHtml(
+              chatId,
+              [
                 `<b>📊 BÁO CÁO GOM NHÓM — VÒNG ${tgState.round} (${tgState.completed}/${roundProfileIds.length})</b>`,
                 `━━━━━━━━━━━━━━━━━━━━`,
                 `<blockquote>• 📈 Tiến độ: 🟢 <b>${okCount}</b> OK (Proxy: ${proxyOk} • Direct: ${directOk}) • 🔴 <b>${failCount}</b> lỗi${recentFail ? `\n• ⚠️ Lỗi gần đây: <code>${escHtml(recentFail)}</code>` : ''}\n• 🌿 <b>Derma:</b> ${dermaSessions} phiên • ${dermaPages} trang (${dermaOrganicFound}/${dermaGoogle} trúng SERP)\n• 💊 <b>Pharma:</b> ${pharmaSessions} phiên • ${pharmaPages} trang (${pharmaOrganicFound}/${pharmaGoogle} trúng SERP)</blockquote>`,
               ].join('\n'),
-            }).catch(() => {});
+            ).catch(() => {});
           }
         }
       };
@@ -810,19 +906,18 @@ async function runTrafficLoopFromTelegram(
           ? `\n• ⚠️ Lỗi tại (${failedSummary.length}): <code>${escHtml(failedSummary.slice(0, 14).join(', '))}${failedSummary.length > 14 ? '...' : ''}</code>`
           : '';
 
-      await tgApi(activeToken, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: [
+      await tgSendHtml(
+        chatId,
+        [
           `<b>✅ TỔNG KẾT VÒNG ${tgState.round} (${roundProfileIds.length}/${roundProfileIds.length} PROFILES)</b>`,
           `━━━━━━━━━━━━━━━━━━━━`,
-          `<blockquote><b>📊 Tổng quan vòng chạy</b>\n• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• ⏱️ Thời gian: <b>${durationStr}</b>\n• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công (Proxy: <b>${proxyOk}</b> • Direct: <b>${directOk}</b>) • 🔴 <b>${failCount}</b> lỗi${failedBlock}</blockquote>`,
+          `<blockquote><b>📊 Tổng quan vòng chạy</b>\n• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${escHtml(networkModeLabel)})\n• ⏱️ Thời gian: <b>${escHtml(durationStr)}</b>\n• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công (Proxy: <b>${proxyOk}</b> • Mạng nhà: <b>${directOk}</b>) • 🔴 <b>${failCount}</b> lỗi${failedBlock}</blockquote>`,
           `<blockquote><b>🌐 Chi tiết lưu lượng 2 Website</b>\n• 🌿 <b>Khải Hoàn Derma:</b> <b>${dermaSessions} phiên</b> • ${dermaPages} trang\n  <i>Google: ${dermaGoogle}${dOrgRate} • Direct: ${dermaDirect}</i>\n• 💊 <b>Khải Hoàn Pharma:</b> <b>${pharmaSessions} phiên</b> • ${pharmaPages} trang\n  <i>Google: ${pharmaGoogle}${pOrgRate} • Direct: ${pharmaDirect}</i></blockquote>`,
           `<blockquote><b>🛡️ SEO &amp; DOM Health</b>\n• Review: <b>${reviewsEngaged}</b> • E-E-A-T: <b>${eeatVisited}</b> • Breadcrumb: <b>${breadcrumbClicks}</b></blockquote>`,
           `━━━━━━━━━━━━━━━━━━━━`,
           infinite ? `🔄 Đang tự chuyển sang <b>Vòng ${tgState.round + 1}</b>...` : `🏁 Đã xong.`,
         ].join('\n'),
-      });
+      );
 
       const htmlDoc = buildStyledHtmlRoundReport({
         round: tgState.round,
@@ -865,30 +960,24 @@ async function runTrafficLoopFromTelegram(
 
 async function runNewArrivalReviewFromTelegram(chatId: number, site: 'derma' | 'pharma') {
   const label = site === 'pharma' ? 'Khải Hoàn Pharma' : 'Khải Hoàn Derma';
-  await tgApi(activeToken, 'sendMessage', {
-    chat_id: chatId,
-    parse_mode: 'HTML',
-    text: `🔍 Đang quét mục <b>Sản Phẩm Mới Về</b> trên trang chủ <b>${label}</b>...`,
-  });
+  await tgSendHtml(chatId, `🔍 Đang quét mục <b>Sản Phẩm Mới Về</b> trên trang chủ <b>${escHtml(label)}</b>...`);
 
   const scan = await scanUnreviewedNewArrivals(site);
   if (scan.unreviewed.length === 0) {
-    await tgApi(activeToken, 'sendMessage', {
-      chat_id: chatId,
-      parse_mode: 'HTML',
-      text: `✅ Toàn bộ <b>${scan.totalScanned}/${scan.totalScanned}</b> sản phẩm mới về trên <b>${label}</b> đều đã có đánh giá (layer: <code>${scan.matchedLayer}</code>).`,
-    });
+    await tgSendHtml(
+      chatId,
+      `✅ Toàn bộ <b>${scan.totalScanned}/${scan.totalScanned}</b> sản phẩm mới về trên <b>${escHtml(label)}</b> đều đã có đánh giá (layer: <code>${escHtml(scan.matchedLayer)}</code>).`,
+    );
     return;
   }
 
   const queuePath = `C:\\Users\\Admin\\Desktop\\key_derma\\danny-review-queue-${site}.txt`;
   writeFileSync(queuePath, scan.unreviewed.map((u) => u.url).join('\n'), 'utf8');
 
-  await tgApi(activeToken, 'sendMessage', {
-    chat_id: chatId,
-    parse_mode: 'HTML',
-    text: `⭐ Tìm thấy <b>${scan.unreviewed.length}</b> SP mới chưa có đánh giá trên <b>${label}</b>. Đang mở Profile 37 trên DannyBrowser để đánh giá bằng DeepSeek AI...`,
-  });
+  await tgSendHtml(
+    chatId,
+    `⭐ Tìm thấy <b>${scan.unreviewed.length}</b> SP mới chưa có đánh giá trên <b>${escHtml(label)}</b>. Đang mở Profile 37 trên DannyBrowser để đánh giá bằng DeepSeek AI...`,
+  );
 
   const res = await runCodexScriptOnDannyProfile({
     scriptFile: site === 'pharma' ? 'index-url-khaihoanpharma.js' : 'index-url-khaihoanderma.js',
@@ -898,18 +987,17 @@ async function runNewArrivalReviewFromTelegram(chatId: number, site: 'derma' | '
     params: { filePath: queuePath, skipGscIndex: true },
   });
 
-  await tgApi(activeToken, 'sendMessage', {
-    chat_id: chatId,
-    parse_mode: 'HTML',
-    text: res.ok
-      ? `✅ Hoàn tất đánh giá <b>${scan.unreviewed.length}</b> sản phẩm mới trên <b>${label}</b> (DannyBrowser Profile 37).`
-      : `❌ Lỗi đánh giá ${label}: <code>${String(res.error || '').slice(0, 220)}</code>`,
-  });
+  await tgSendHtml(
+    chatId,
+    res.ok
+      ? `✅ Hoàn tất đánh giá <b>${scan.unreviewed.length}</b> sản phẩm mới trên <b>${escHtml(label)}</b> (DannyBrowser Profile 37).`
+      : `❌ Lỗi đánh giá <b>${escHtml(label)}</b>: <code>${escHtml(String(res.error || '').slice(0, 220))}</code>`,
+  );
 }
 
 async function runGuestWarmupFromTelegram(chatId: number) {
   if (tgState.pumpActive) {
-    await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy Warm-up.' });
+    await tgSendHtml(chatId, '⚠️ Đang có luồng chạy. Bấm <b>🛑 Dừng toàn bộ luồng</b> trước khi chạy Warm-up.');
     return;
   }
   const all = listProfiles();
@@ -919,7 +1007,7 @@ async function runGuestWarmupFromTelegram(chatId: number) {
     .sort((a, b) => a - b);
 
   if (guests.length === 0) {
-    await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '✅ Không còn profile trắng (<25 cookies) nào cần Warm-up.' });
+    await tgSendHtml(chatId, '✅ Không còn profile trắng (&lt;25 cookies) nào cần Warm-up.');
     return;
   }
 
@@ -928,31 +1016,28 @@ async function runGuestWarmupFromTelegram(chatId: number) {
   tgState.round = 1;
   tgState.completed = 0;
   tgState.total = guests.length;
-  tgState.pumpLabel = `Warm-up Profile Trắng (${guests.length} profile)`;
+  tgState.pumpLabel = `Warm-up Profile Trắng (${guests.length} profile • Mạng nhà)`;
 
-  const threads = Math.min(5, guests.length);
-  const allProxies = listProxies();
-  const alive = allProxies.filter((p) => p.status === 'alive');
-  const pool = alive.length > 0 ? alive : allProxies;
+  // Strict rule: blank/new profiles ALWAYS use Home Network ONLY (max 3 threads) — never consume Proxy IPs
+  const threads = Math.min(3, guests.length);
   const startedAt = Date.now();
   let ok = 0;
   let fail = 0;
 
   try {
-    const msg = await tgApi(activeToken, 'sendMessage', {
-      chat_id: chatId,
-      parse_mode: 'HTML',
-      text: [
+    const msg = await tgSendHtml(
+      chatId,
+      [
         `<b>🌱 WARM-UP NUÔI COOKIE PROFILE TRẮNG (${guests.length} PROFILE)</b>`,
         `━━━━━━━━━━━━━━━━━━━━`,
-        `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b> • Kịch bản: <code>profile-warmup-random.js</code>\n• 📋 Tiến độ: <b>0/${guests.length}</b> • đang khởi tạo...</blockquote>`,
+        `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b> (100% Mạng nhà) • Kịch bản: <code>profile-warmup-random.js</code>\n• 📋 Tiến độ: <b>0/${guests.length}</b> • đang khởi tạo...</blockquote>`,
       ].join('\n'),
-    });
+    );
     const msgId = Number(msg?.message_id || 0);
     let cursor = 0;
     const worker = async (wIdx: number) => {
-      if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3000));
-      const netOvr: NetworkOverride = wIdx < pool.length ? { mode: 'proxy', proxyId: pool[wIdx].id } : { mode: 'direct' };
+      if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3500));
+      const netOvr: NetworkOverride = { mode: 'direct' };
       while (!tgState.abortRequested && cursor < guests.length) {
         const pid = guests[cursor++];
         const res = await runCodexScriptOnDannyProfile({
@@ -964,6 +1049,7 @@ async function runGuestWarmupFromTelegram(chatId: number) {
         });
         if (tgState.abortRequested) break;
         tgState.completed++;
+        lastProgressAtMs = Date.now();
         if (res.ok) ok++;
         else fail++;
         if (tgState.completed % 5 === 0 || tgState.completed === guests.length) {
@@ -973,7 +1059,7 @@ async function runGuestWarmupFromTelegram(chatId: number) {
             [
               `<b>🌱 WARM-UP NUÔI COOKIE PROFILE TRẮNG (${tgState.completed}/${guests.length})</b>`,
               `━━━━━━━━━━━━━━━━━━━━`,
-              `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b>\n• 📈 Kết quả: 🟢 <b>${ok}</b> OK • 🔴 <b>${fail}</b> lỗi</blockquote>`,
+              `<blockquote>• ⚡ Luồng: <b>${threads} luồng</b> (100% Mạng nhà)\n• 📈 Kết quả: 🟢 <b>${ok}</b> OK • 🔴 <b>${fail}</b> lỗi</blockquote>`,
             ].join('\n'),
           );
         }
@@ -981,15 +1067,14 @@ async function runGuestWarmupFromTelegram(chatId: number) {
     };
     await Promise.all(Array.from({ length: threads }, (_, i) => worker(i)));
     const mins = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
-    await tgApi(activeToken, 'sendMessage', {
-      chat_id: chatId,
-      parse_mode: 'HTML',
-      text: [
+    await tgSendHtml(
+      chatId,
+      [
         `<b>✅ HOÀN TẤT WARM-UP PROFILE TRẮNG</b>`,
         `━━━━━━━━━━━━━━━━━━━━`,
         `<blockquote>• ⏱️ Thời gian: <b>${mins} phút</b>\n• 📈 Kết quả: 🟢 <b>${ok}/${guests.length}</b> profile đã tích cookie tự nhiên • 🔴 <b>${fail}</b> lỗi</blockquote>`,
       ].join('\n'),
-    });
+    );
   } finally {
     tgState.pumpActive = false;
     tgState.abortRequested = false;
@@ -1035,49 +1120,76 @@ async function handleTelegramUpdate(upd: any) {
     } else if (data === 'db_review_pharma') {
       void runNewArrivalReviewFromTelegram(chatId, 'pharma');
     } else if (data === 'db_map') {
-      const ids = listProfiles().map((p) => p.id).slice(0, 5);
+      if (tgState.pumpActive) {
+        await tgSendHtml(chatId, '⚠️ Đang có luồng chạy. Bấm <b>🛑 Dừng toàn bộ luồng</b> trước khi bơm Google Map.');
+        return;
+      }
+      const all = listProfiles();
+      const liveFirst = [...all.filter((p) => p.login_status === 'logged_in'), ...all.filter((p) => p.login_status !== 'logged_in')];
+      const ids = liveFirst.map((p) => p.id).slice(0, 5);
       if (ids.length > 0) {
-        await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: `🗺️ Đang chạy Bơm Google Map trên ${ids.length} profile DannyBrowser...` });
+        tgState.pumpActive = true;
+        tgState.abortRequested = false;
+        tgState.pumpLabel = `Bơm Google Map (${ids.length} profile)`;
+        tgState.completed = 0;
+        tgState.total = ids.length;
+        await tgSendHtml(chatId, `🗺️ Đang chạy <b>Bơm Google Map</b> trên <b>${ids.length}</b> profile DannyBrowser...`);
         void (async () => {
-          for (const pid of ids) {
-            if (tgState.abortRequested) break;
-            await runCodexScriptOnDannyProfile({ scriptFile: 'google-map-traffic-derma.js', profileId: pid, windowMode: 'hidden', closeAfter: true });
+          let mapOk = 0;
+          let mapFail = 0;
+          try {
+            for (const pid of ids) {
+              if (tgState.abortRequested) break;
+              const r = await runCodexScriptOnDannyProfile({
+                scriptFile: 'google-map-traffic-derma.js',
+                profileId: pid,
+                windowMode: 'hidden',
+                closeAfter: true,
+              });
+              tgState.completed++;
+              lastProgressAtMs = Date.now();
+              if (r.ok) mapOk++;
+              else mapFail++;
+            }
+            await tgSendHtml(
+              chatId,
+              `<b>✅ HOÀN TẤT BƠM GOOGLE MAP</b>\n━━━━━━━━━━━━━━━━━━━━\n<blockquote>• 🟢 Thành công: <b>${mapOk}/${ids.length}</b> • 🔴 Lỗi: <b>${mapFail}</b></blockquote>`,
+            );
+          } finally {
+            tgState.pumpActive = false;
+            tgState.abortRequested = false;
           }
-          await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '✅ Đã xong loạt Bơm Google Map trên DannyBrowser!' });
         })();
       }
     } else if (data === 'db_backup_omni') {
-      await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '🔄 Đang sao lưu 1:1 toàn bộ profile, proxy & dữ liệu trình duyệt từ Omnilogin...' });
+      await tgSendHtml(chatId, '🔄 Đang sao lưu 1:1 toàn bộ profile, proxy &amp; dữ liệu trình duyệt từ Omnilogin...');
       const rep = await migrateAllFromOmnilogin({ copyUserData: true }).catch((e: any) => ({ ok: false, error: e?.message }));
-      await tgApi(activeToken, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: (rep as any).ok
+      await tgSendHtml(
+        chatId,
+        (rep as any).ok
           ? `✅ Backup 1:1 hoàn tất: <b>${(rep as any).profilesImported} profiles</b> • <b>${(rep as any).proxiesImported} proxies mới</b> • <b>${(rep as any).userDataCopied} thư mục Chrome User-Data</b> đã đồng bộ vào DannyBrowser!`
-          : `❌ Lỗi backup: <code>${(rep as any).error}</code>`,
-      });
+          : `❌ Lỗi backup: <code>${escHtml((rep as any).error)}</code>`,
+      );
     } else if (data === 'db_status') {
       const running = listRunningSessions();
-      await tgApi(activeToken, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: [
-          `📊 <b>TRẠNG THÁI DANNYBROWSER</b>`,
-          `• Tổng Profile: <b>${listProfiles().length}</b> (Không giới hạn)`,
-          `• Chrome đang mở: <b>${running.length}</b> ${running.length ? `(${running.map((r) => r.profileName).join(', ')})` : ''}`,
-          `• Luồng bơm: <b>${tgState.pumpActive ? `${tgState.pumpLabel} — Vòng ${tgState.round} (${tgState.completed}/${tgState.total})` : 'Đang rảnh'}</b>`,
+      const runningNames = running.map((r) => escHtml(r.profileName)).join(', ');
+      await tgSendHtml(
+        chatId,
+        [
+          `<b>📊 TRẠNG THÁI DANNYBROWSER STUDIO v2.5</b>`,
+          `━━━━━━━━━━━━━━━━━━━━`,
+          `<blockquote>• 📦 Tổng Profile: <b>${listProfiles().length}</b> (Không giới hạn)\n• 🌐 Chrome đang mở: <b>${running.length}</b>${running.length ? ` (<code>${runningNames}</code>)` : ''}\n• ⚡ Luồng bơm: <b>${tgState.pumpActive ? `${escHtml(tgState.pumpLabel)} — Vòng ${tgState.round} (${tgState.completed}/${tgState.total})` : 'Đang rảnh'}</b>\n• 🧠 RAM trống: <b>${(os.freemem() / 1024 / 1024 / 1024).toFixed(2)} GB</b> • 🛡️ Auto-Heal: <b>ON</b></blockquote>`,
         ].join('\n'),
-        reply_markup: MAIN_KEYBOARD,
-      });
+        { reply_markup: MAIN_KEYBOARD },
+      );
     } else if (data === 'db_stop') {
       tgState.abortRequested = true;
       const closed = await closeAllProfiles();
-      await tgApi(activeToken, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: `🛑 Đã dừng toàn bộ luồng & đóng sạch <b>${closed}</b> trình duyệt DannyBrowser.`,
-        reply_markup: MAIN_KEYBOARD,
-      });
+      await tgSendHtml(
+        chatId,
+        `🛑 Đã dừng toàn bộ luồng &amp; đóng sạch <b>${closed}</b> trình duyệt DannyBrowser.`,
+        { reply_markup: MAIN_KEYBOARD },
+      );
     }
     return;
   }
@@ -1171,11 +1283,7 @@ export async function sendTelegramAlertIfRunning(htmlText: string): Promise<bool
   const chatId = tgState.chatId || Number(getSetting('telegram_chat_id', '') || readCodexEnvValue('TELEGRAM_ALLOWED_CHAT_ID') || 0);
   if (!token || !chatId) return false;
   try {
-    await tgApi(token, 'sendMessage', {
-      chat_id: chatId,
-      parse_mode: 'HTML',
-      text: htmlText,
-    });
+    await tgSendHtml(chatId, htmlText, {}, token);
     return true;
   } catch {
     return false;

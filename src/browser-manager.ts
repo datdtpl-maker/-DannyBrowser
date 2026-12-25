@@ -469,6 +469,12 @@ export async function openProfile(
     const profileRoot = join(PROFILES_DATA_DIR, `profile_${profile.id}`);
     const userDataDir = join(profileRoot, 'user-data');
     mkdirSync(userDataDir, { recursive: true });
+    // Clear stale DevTools/Lock files left by any previously terminated Chrome so retries never hang on CDP startup
+    for (const stale of ['DevToolsActivePort', 'SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      try {
+        rmSync(join(userDataDir, stale), { force: true });
+      } catch {}
+    }
     // Ensure incompatible Omnilogin "omni" os_crypt key is cleared BEFORE launching standalone Chromium so new Cookies DB saves cleanly
     prepareDannyUserDataForStandardChrome(userDataDir);
 
@@ -530,6 +536,8 @@ export async function openProfile(
       '--disable-sync',
       '--disable-default-apps',
       '--disable-component-update',
+      '--disable-crash-reporter',
+      '--noerrdialogs',
       '--mute-audio',
       ...(isHidden
         ? [

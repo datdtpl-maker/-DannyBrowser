@@ -89,16 +89,18 @@ export async function runCodexScriptOnDannyProfile(input: {
   const deepseekApiKey = getSetting('deepseek_api_key', '').trim() || readEnvFallback('DEEPSEEK_API_KEY');
   const deepseekModel = getSetting('deepseek_model', 'deepseek-chat').trim() || readEnvFallback('DEEPSEEK_MODEL') || 'deepseek-chat';
 
-  const session = await openProfile(profile.id, {
-    windowMode: input.windowMode || 'hidden',
-    skipStartupUrl: true,
-    networkOverride: input.networkOverride,
-    useSystemChrome: input.useSystemChrome,
-  });
-
-  const hardTimeoutMs = 32 * 60 * 1000;
+  const hardTimeoutMs = 22 * 60 * 1000;
   let timer: NodeJS.Timeout | undefined;
+  let opened = false;
   try {
+    const session = await openProfile(profile.id, {
+      windowMode: input.windowMode || 'hidden',
+      skipStartupUrl: true,
+      networkOverride: input.networkOverride,
+      useSystemChrome: input.useSystemChrome,
+    });
+    opened = true;
+
     const code = readFileSync(scriptPath, 'utf8');
     const runner = new AsyncFunction('page', 'omni', '__params', code);
     const services = buildOmniServicesShim({ id: profile.id, name: profile.name, os: profile.os });
@@ -117,7 +119,7 @@ export async function runCodexScriptOnDannyProfile(input: {
         ...(input.params || {}),
       }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Watchdog Timeout > 32 phút (Profile ${profile.name})`)), hardTimeoutMs);
+        timer = setTimeout(() => reject(new Error(`Watchdog Timeout > 22 phút (Profile ${profile.name})`)), hardTimeoutMs);
       }),
     ]);
 
@@ -159,7 +161,7 @@ export async function runCodexScriptOnDannyProfile(input: {
     };
   } finally {
     if (timer) clearTimeout(timer);
-    if (input.closeAfter !== false) {
+    if (opened && input.closeAfter !== false) {
       await closeProfile(profile.id).catch(() => {});
     }
   }

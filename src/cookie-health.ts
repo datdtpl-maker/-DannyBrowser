@@ -293,16 +293,20 @@ export async function checkAllProfilesLiveHttp(options?: {
     setSetting('cookie_last_checked_at', batchState.lastFinishedAt);
 
     if (options?.notifyTelegram !== false && justExpired.length > 0) {
+      const esc = (s: unknown) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
       const lines = justExpired
         .sort((a, b) => a.profileId - b.profileId)
-        .map((x) => `• <b>#${x.profileId} (${x.profileName})</b>: <code>${x.email || 'Chưa rõ Gmail'}</code>`)
+        .map((x) => `• <b>#${x.profileId} (${esc(x.profileName)})</b>: <code>${esc(x.email || 'Chưa rõ Gmail')}</code>`)
         .join('\n');
       void sendTelegramAlertIfRunning(
         [
           `⚠️ <b>CẢNH BÁO COOKIE GMAIL VỪA HẾT HẠN (${justExpired.length} profile)</b>`,
           `━━━━━━━━━━━━━━━━━━━━`,
-          lines,
-          ``,
+          `<blockquote>${lines}</blockquote>`,
           `📊 Hiện tại: 🟢 <b>${batchState.liveCount}/${batchState.total}</b> đang sống • 🟠 <b>${batchState.expiredCount}</b> cần đăng nhập lại.`,
           `👉 Mở <b>DannyBrowser Studio</b> → bấm chip <b>Cần login</b> để đăng nhập lại 1 lần.`,
         ].join('\n'),
