@@ -391,9 +391,15 @@ registerLiveCookiePuller(async (profileId: number) => {
   }
 });
 
+export type NetworkOverride = { mode: 'proxy'; proxyId: number } | { mode: 'direct' };
+
 export async function openProfile(
   profileId: number,
-  options?: { windowMode?: 'tile' | 'normal' | 'hidden'; skipStartupUrl?: boolean },
+  options?: {
+    windowMode?: 'tile' | 'normal' | 'hidden';
+    skipStartupUrl?: boolean;
+    networkOverride?: NetworkOverride;
+  },
 ): Promise<ActiveBrowserSession> {
   const existing = activeSessions.get(profileId);
   if (existing && existing.browser.isConnected()) {
@@ -432,9 +438,18 @@ export async function openProfile(
     prepareDannyUserDataForStandardChrome(userDataDir);
 
     // Optional local Auth-Proxy tunnel with XXProxy 90s auto-rotate & automatic Direct fallback if expired
+    // Supports per-run networkOverride (for 10-thread hybrid Proxy + Direct distribution without mutating profile DB)
     let tunnel: RunningProxyTunnel | null = null;
-    if (profile.proxy_id) {
-      const proxy = getProxy(profile.proxy_id);
+    const netOvr = options?.networkOverride;
+    const effectiveProxyId =
+      netOvr?.mode === 'direct'
+        ? null
+        : netOvr?.mode === 'proxy'
+        ? netOvr.proxyId
+        : profile.proxy_id;
+
+    if (effectiveProxyId) {
+      const proxy = getProxy(effectiveProxyId);
       if (proxy) {
         const resolved = await resolveProxyWithXxRotateAndFallback(proxy);
         if (resolved) {
@@ -477,6 +492,7 @@ export async function openProfile(
       '--disable-default-apps',
       '--disable-component-update',
       '--mute-audio',
+      ...(mode === 'hidden' ? ['--renderer-process-limit=2'] : []),
     ];
 
     if (fp.webrtcMode === 'disable_non_proxied_udp') {

@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { APP_ROOT, getProfile, getSetting } from './db.js';
-import { closeProfile, openProfile } from './browser-manager.js';
+import { closeProfile, openProfile, type NetworkOverride } from './browser-manager.js';
 import { recordKeywordSerpFeedback } from './codex-sync/round-keyword-planner.js';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -59,6 +59,7 @@ export async function runCodexScriptOnDannyProfile(input: {
   windowMode?: 'tile' | 'normal' | 'hidden';
   params?: Record<string, unknown>;
   closeAfter?: boolean;
+  networkOverride?: NetworkOverride;
   onLog?: (msg: string) => void;
 }): Promise<CodexScriptRunResult> {
   const startedAt = Date.now();
@@ -83,6 +84,7 @@ export async function runCodexScriptOnDannyProfile(input: {
   const session = await openProfile(profile.id, {
     windowMode: input.windowMode || 'hidden',
     skipStartupUrl: true,
+    networkOverride: input.networkOverride,
   });
 
   const hardTimeoutMs = 32 * 60 * 1000;

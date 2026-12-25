@@ -2,8 +2,8 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, getSetting, listProfiles, setSetting } from './db.js';
-import { closeAllProfiles, listRunningSessions } from './browser-manager.js';
+import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
+import { closeAllProfiles, listRunningSessions, type NetworkOverride } from './browser-manager.js';
 import { migrateAllFromOmnilogin } from './omni-migrator.js';
 import { runCodexScriptOnDannyProfile } from './omni-compat-shim.js';
 import { scanUnreviewedNewArrivals } from './codex-sync/scan-new-arrivals.js';
@@ -82,7 +82,7 @@ async function tgApi(token: string, method: string, body?: Record<string, unknow
 
 const MAIN_KEYBOARD = {
   inline_keyboard: [
-    [{ text: '🚀 Bơm Traffic Web 1:1 (5 luồng • DannyBrowser)', callback_data: 'db_pump_all' }],
+    [{ text: '🚀 Bơm Traffic Web 1:1 (10 luồng • Proxy + Mạng nhà)', callback_data: 'db_pump_all' }],
     [
       { text: '⭐ Đánh giá Derma (Mới về • 37)', callback_data: 'db_review_derma' },
       { text: '💊 Đánh giá Pharma (Mới về • 37)', callback_data: 'db_review_pharma' },
@@ -118,7 +118,7 @@ function sendMainMenu(chatId: number, header?: string) {
   });
 }
 
-async function runTrafficLoopFromTelegram(chatId: number, profileIds: number[], threads: number, infinite: boolean) {
+async function runTrafficLoopFromTelegram(chatId: number, initialProfileIds: number[], threads: number, infinite: boolean) {
   if (tgState.pumpActive) {
     await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy lệnh mới.' });
     return;
@@ -126,39 +126,68 @@ async function runTrafficLoopFromTelegram(chatId: number, profileIds: number[], 
   tgState.pumpActive = true;
   tgState.abortRequested = false;
   tgState.round = 0;
-  tgState.pumpLabel = infinite ? 'Bơm Traffic Web 1:1 (Lặp liên tục)' : `Test ${profileIds.length} Profile`;
+  tgState.pumpLabel = infinite ? `Bơm Traffic Web 1:1 (${threads} luồng • Lặp liên tục)` : `Test ${initialProfileIds.length} Profile`;
 
   try {
     do {
       tgState.round++;
-      tgState.completed = 0;
-      tgState.total = profileIds.length;
+      // Refresh full profile list every round when running infinite full-pool pump (e.g. all 200 profiles = 1 round)
+      const roundProfileIds = infinite
+        ? (() => {
+            const fresh = listProfiles().map((p) => p.id).sort((a, b) => a - b);
+            return fresh.length > 0 ? fresh : initialProfileIds;
+          })()
+        : initialProfileIds;
 
-      // Sync + Prepare pre-analyzed 30-profile round plan + prefetch next round!
+      tgState.completed = 0;
+      tgState.total = roundProfileIds.length;
+
+      // Sync + Prepare pre-analyzed round keyword plan for ALL profiles in this round + prefetch next round!
       await Promise.allSettled([syncAllSiteProductsIfStale(1), syncAllKeywordHunterIfStale(1)]);
-      const { plan, fromPrefetch } = await prepareRoundKeywordPlan(tgState.round, profileIds);
-      if (infinite) prefetchNextRoundPlan(tgState.round + 1, profileIds);
+      const { plan, fromPrefetch } = await prepareRoundKeywordPlan(tgState.round, roundProfileIds);
+      if (infinite) prefetchNextRoundPlan(tgState.round + 1, roundProfileIds);
+
+      const effectiveThreads = Math.min(threads, roundProfileIds.length);
+      // Automatic hybrid network slot allocation:
+      // 1 dedicated live proxy per worker slot up to available proxies; remaining worker slots run Direct machine network!
+      const allProxies = listProxies();
+      const aliveProxies = allProxies.filter((p) => p.status === 'alive');
+      const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
+      const proxySlotCount = Math.min(effectiveThreads, proxyPool.length);
+      const directSlotCount = Math.max(0, effectiveThreads - proxySlotCount);
+
+      const slotOverrides: NetworkOverride[] = Array.from({ length: effectiveThreads }, (_, wIdx) =>
+        wIdx < proxySlotCount
+          ? { mode: 'proxy', proxyId: proxyPool[wIdx].id }
+          : { mode: 'direct' },
+      );
 
       await tgApi(activeToken, 'sendMessage', {
         chat_id: chatId,
         parse_mode: 'HTML',
         text: [
           `🚀 <b>KHỞI CHẠY VÒNG ${tgState.round} TRÊN DANNYBROWSER</b>`,
-          `• 📋 Số profile: <b>${profileIds.length}</b> • ⚡ <b>${threads} luồng song song</b>`,
+          `• 📋 1 vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng song song</b>`,
+          `• 🌐 Tự phân phối mạng: <b>${proxySlotCount} luồng Proxy riêng</b> + <b>${directSlotCount} luồng Mạng nhà (Direct)</b>`,
           `• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)`,
         ].join('\n'),
       });
 
-      // Partition profiles into independent shards (1 worker thread = 1 dedicated proxy slot)
-      const shards: number[][] = Array.from({ length: Math.min(threads, profileIds.length) }, () => []);
-      profileIds.forEach((id, idx) => shards[idx % shards.length].push(id));
+      // Interleave profiles evenly across all 10 shards so every shard gets balanced groups & runs every profile exactly once/round
+      const shards: number[][] = Array.from({ length: effectiveThreads }, () => []);
+      roundProfileIds.forEach((id, idx) => shards[idx % shards.length].push(id));
 
       let okCount = 0;
       let failCount = 0;
+      let proxyOk = 0;
+      let directOk = 0;
       const startedAt = Date.now();
 
       const worker = async (wIdx: number) => {
-        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 5000));
+        // Stagger launch (3.5s/slot) to keep 10 concurrent Chromium processes smooth on 16GB RAM
+        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3500));
+        const netOvr = slotOverrides[wIdx];
+        const slotTag = netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct';
         for (const pid of shards[wIdx]) {
           if (tgState.abortRequested) break;
           const res = await runCodexScriptOnDannyProfile({
@@ -166,15 +195,19 @@ async function runTrafficLoopFromTelegram(chatId: number, profileIds: number[], 
             profileId: pid,
             windowMode: 'hidden',
             closeAfter: true,
+            networkOverride: netOvr,
           });
           tgState.completed++;
-          if (res.ok) okCount++;
-          else {
+          if (res.ok) {
+            okCount++;
+            if (netOvr.mode === 'proxy') proxyOk++;
+            else directOk++;
+          } else {
             failCount++;
             await tgApi(activeToken, 'sendMessage', {
               chat_id: chatId,
               parse_mode: 'HTML',
-              text: `⚠️ <b>Profile ${res.profileName} (ID ${pid}) lỗi:</b> <code>${String(res.error || '').slice(0, 200)}</code>`,
+              text: `⚠️ <b>Profile ${res.profileName} (ID ${pid} • ${slotTag}) lỗi:</b> <code>${String(res.error || '').slice(0, 200)}</code>`,
             }).catch(() => {});
           }
         }
@@ -187,9 +220,9 @@ async function runTrafficLoopFromTelegram(chatId: number, profileIds: number[], 
         chat_id: chatId,
         parse_mode: 'HTML',
         text: [
-          `✅ <b>TỔNG KẾT VÒNG ${tgState.round} (DANNYBROWSER)</b>`,
-          `• ⏱️ Thời gian: <b>${mins} phút</b>`,
-          `• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công • 🔴 <b>${failCount}</b> lỗi`,
+          `✅ <b>TỔNG KẾT VÒNG ${tgState.round} (DANNYBROWSER • ${roundProfileIds.length} PROFILE)</b>`,
+          `• ⏱️ Thời gian: <b>${mins} phút</b> (${effectiveThreads} luồng: ${proxySlotCount} Proxy + ${directSlotCount} Direct)`,
+          `• 📈 Kết quả: 🟢 <b>${okCount}</b> thành công (Proxy: <b>${proxyOk}</b> • Direct: <b>${directOk}</b>) • 🔴 <b>${failCount}</b> lỗi`,
           infinite && !tgState.abortRequested ? `🔄 Đang tự chuyển sang Vòng ${tgState.round + 1}...` : `🏁 Đã xong.`,
         ].join('\n'),
       });
@@ -257,7 +290,7 @@ async function handleTelegramUpdate(upd: any) {
     if (data === 'db_pump_all') {
       const ids = listProfiles().map((p) => p.id).sort((a, b) => a - b);
       const targetIds = ids.length > 0 ? ids : Array.from({ length: 30 }, (_, i) => 37 + i);
-      void runTrafficLoopFromTelegram(chatId, targetIds, 5, true);
+      void runTrafficLoopFromTelegram(chatId, targetIds, 10, true);
     } else if (data === 'db_test_one') {
       const all = listProfiles();
       const firstId = all.find((p) => p.id === 37)?.id || all[0]?.id;
