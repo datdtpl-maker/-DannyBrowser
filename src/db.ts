@@ -352,6 +352,183 @@ return { ok: true, profile: profile.name, fingerprint: fpCheck, headersPreview: 
     );
   }
 
+  // Ensure built-in "Auto Login Gmail" workflow exists on both fresh and upgraded DBs
+  const hasAutoLoginWf = db
+    .prepare(`SELECT id FROM workflows WHERE name = 'Auto Login Gmail (Email + Pass + Recovery + 2FA)'`)
+    .get() as { id?: number } | undefined;
+  if (!hasAutoLoginWf) {
+    const now = new Date().toISOString();
+    const autoLoginCode = `// Built-in Workflow: Auto Login Gmail (Email + Pass + Recovery Email + 2FA TOTP)
+// Dung sach se cho tai khoan da luu trong Profile; tu dung neu Google yeu cau CAPTCHA/SMS/Thiet bi.
+const email = (profile.account_email || '').trim();
+const password = (profile.account_password || '').trim();
+const totpSecret = (profile.totp_secret || '').trim();
+const recMatch = String(profile.notes || '').match(/Recovery:\\s*([^\\s|,;]+@[^\\s|,;]+)/i);
+const recoveryEmail = recMatch ? recMatch[1].trim() : '';
+
+if (!email || !password) {
+  throw new Error('Profile chưa có đủ Email / Mật khẩu trong DB');
+}
+
+log('Kiểm tra phiên hiện tại trên Google cho ' + email + '...');
+await page.goto('https://www.google.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+await sleep(1800);
+const alreadyIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]')));
+if (alreadyIn) {
+  log('✅ Tài khoản đã đăng nhập sẵn — bỏ qua');
+  return { ok: true, skipped: true, email };
+}
+
+await page.goto('https://accounts.google.com/ServiceLogin?hl=en', { waitUntil: 'domcontentloaded', timeout: 30000 });
+await sleep(2200);
+
+const hasCaptcha = async () => {
+  return await page.evaluate(() => {
+    const txt = (document.body?.innerText || '').toLowerCase();
+    return (
+      Boolean(document.querySelector('iframe[src*="recaptcha"], #captchaimg, input[name="ca"]')) ||
+      txt.includes('type the text you hear or see') ||
+      txt.includes('verify you are human') ||
+      txt.includes('prove you’re not a robot')
+    );
+  }).catch(() => false);
+};
+
+// Step 1: Enter email (or pick from Account Chooser)
+const emailBox = page.locator('#identifierId, input[type="email"]').first();
+if (await emailBox.isVisible({ timeout: 8000 }).catch(() => false)) {
+  await emailBox.click();
+  await emailBox.fill('');
+  await emailBox.type(email, { delay: 35 });
+  await sleep(400);
+  await page.locator('#identifierNext button, button:has-text("Next")').first().click();
+} else {
+  const tile = page.locator('[data-identifier="' + email + '"]').first();
+  if (await tile.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await tile.click();
+  }
+}
+
+await sleep(3200);
+if (await hasCaptcha()) {
+  throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA (dừng an toàn)');
+}
+
+const bodyAfterEmail = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
+if (page.url().includes('/signin/rejected')) {
+  throw new Error('Google từ chối trình duyệt/IP (signin/rejected)');
+}
+if (bodyAfterEmail.includes("couldn't find your google account") || bodyAfterEmail.includes('deleted')) {
+  throw new Error('Tài khoản không tồn tại hoặc đã bị xóa');
+}
+
+// Step 2: Enter password
+const passBox = page.locator('input[type="password"], input[name="Passwd"]').first();
+if (!(await passBox.isVisible({ timeout: 10000 }).catch(() => false))) {
+  if (await hasCaptcha()) throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA');
+  throw new Error('Không thấy ô nhập mật khẩu (' + page.url().slice(0, 80) + ')');
+}
+await passBox.click();
+await passBox.fill('');
+await passBox.type(password, { delay: 35 });
+await sleep(400);
+await page.locator('#passwordNext button, button:has-text("Next")').first().click();
+await sleep(3800);
+
+// Step 3: Handle up to 5 post-password transitions (2FA TOTP, Recovery Email confirm, interstitials)
+for (let step = 0; step < 5; step++) {
+  const curUrl = page.url();
+  const txt = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
+
+  if (txt.includes('wrong password') || txt.includes('try again or click forgot password')) {
+    throw new Error('Sai mật khẩu Google');
+  }
+  if (txt.includes('your account has been disabled') || txt.includes('account disabled')) {
+    throw new Error('Tài khoản đã bị vô hiệu hóa (Disabled)');
+  }
+  if (await hasCaptcha()) {
+    throw new Error('Cần xác minh thủ công: Google yêu cầu CAPTCHA');
+  }
+  if (/^https:\\/\\/(myaccount\\.google\\.com|www\\.google\\.com|mail\\.google\\.com)/i.test(curUrl)) {
+    break;
+  }
+
+  // 2FA Authenticator TOTP
+  const totpInput = page.locator('#totpPin, input[name="totpPin"]').first();
+  if (await totpInput.isVisible({ timeout: 1200 }).catch(() => false)) {
+    if (!totpSecret) throw new Error('Tài khoản yêu cầu 2FA TOTP nhưng profile chưa có mã secret');
+    const otp = profile.getTotp(totpSecret);
+    if (!otp.valid) throw new Error('Mã 2FA secret không hợp lệ');
+    log('Nhập mã 2FA TOTP cho ' + email + '...');
+    await totpInput.fill(otp.code);
+    await page.locator('#totpNext button, button:has-text("Next")').first().click();
+    await sleep(3800);
+    continue;
+  }
+
+  // Challenge selection -> click "Confirm your recovery email" if available
+  if (curUrl.includes('challenge/selection')) {
+    const recChoice = page.locator('[data-challengetype="12"], div[role="link"]:has-text("Confirm your recovery email"), li:has-text("Confirm your recovery email")').first();
+    if (await recChoice.isVisible({ timeout: 1500 }).catch(() => false) && recoveryEmail) {
+      log('Chọn xác nhận Email khôi phục...');
+      await recChoice.click();
+      await sleep(3000);
+      continue;
+    }
+    throw new Error('Cần xác minh thủ công (SMS/Thiết bị/Mã mail khôi phục)');
+  }
+
+  // Confirm recovery email input
+  const recInput = page.locator('#knowledge-preregistered-email-response, input[name="knowledgePreregisteredEmailResponse"]').first();
+  if (await recInput.isVisible({ timeout: 1200 }).catch(() => false)) {
+    if (!recoveryEmail) throw new Error('Google yêu cầu nhập Email khôi phục nhưng profile chưa có');
+    log('Nhập Email khôi phục: ' + recoveryEmail);
+    await recInput.fill(recoveryEmail);
+    await page.locator('button:has-text("Next")').first().click();
+    await sleep(3800);
+    continue;
+  }
+
+  // Phone verification / Device prompt / Code sent to email
+  if (curUrl.includes('challenge/iap') || curUrl.includes('challenge/ipp') || curUrl.includes('challenge/dp') || curUrl.includes('challenge/ootp')) {
+    throw new Error('Cần xác minh thủ công: SĐT / Thiết bị / Mã xác thực');
+  }
+
+  // Standard post-login prompts (Passkey, Recovery info, Chrome sync, Terms)
+  const dismissBtn = page.locator('button:has-text("Not now"), button:has-text("Skip"), button:has-text("Confirm"), button:has-text("Continue"), button:has-text("I understand"), button:has-text("Save")').first();
+  if (await dismissBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
+    await dismissBtn.click().catch(() => {});
+    await sleep(2800);
+    continue;
+  }
+
+  await sleep(1800);
+}
+
+// Final verification on google.com
+await page.goto('https://www.google.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+await sleep(2200);
+const okSignedIn = await page.evaluate(() => Boolean(document.querySelector('a[href*="SignOutOptions"]')));
+if (!okSignedIn) {
+  throw new Error('Chưa hoàn tất đăng nhập (trang hiện tại: ' + page.url().slice(0, 75) + ')');
+}
+
+log('✅ Đăng nhập Google thành công & chuẩn bị lưu cookies cho ' + email);
+return { ok: true, email, loggedIn: true };`;
+    db.prepare(
+      `INSERT INTO workflows (name, description, mode, code, steps_json, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'Auto Login Gmail (Email + Pass + Recovery + 2FA)',
+      'Tự động đăng nhập Gmail cho các profile đã nhập sẵn Email/Pass/Recovery/2FA; tự lưu cookies và dừng an toàn nếu gặp CAPTCHA hoặc xác minh SĐT.',
+      'code',
+      autoLoginCode,
+      '[]',
+      'Account',
+      now,
+      now,
+    );
+  }
+
   dbInstance = db;
   return db;
 }

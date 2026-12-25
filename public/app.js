@@ -1423,6 +1423,48 @@ if ($('btnCheckAllCookiesLive')) {
   };
 }
 
+if ($('btnBatchAutoLogin')) {
+  $('btnBatchAutoLogin').onclick = async () => {
+    const selIds = Array.from(state.selectedProfileIds);
+    if (selIds.length === 0) return toast('Hãy tích chọn các profile cần Auto Login trước', true);
+    const pendingIds = selIds.filter((id) => {
+      const p = state.profiles.find((x) => x.id === id);
+      return p && p.login_status !== 'logged_in';
+    });
+    if (pendingIds.length === 0) {
+      return toast('Tất cả profile đang chọn đều đã đăng nhập sẵn rồi!');
+    }
+    try {
+      const wfs = await api('/api/workflows');
+      const autoWf = (Array.isArray(wfs) ? wfs : []).find((w) => String(w.name || '').toLowerCase().includes('auto login gmail'));
+      if (!autoWf) return toast('Chưa thấy Workflow Auto Login Gmail — hãy bấm F5 tải lại trang', true);
+      const btn = $('btnBatchAutoLogin');
+      btn.disabled = true;
+      btn.textContent = `Đang chạy (${pendingIds.length})...`;
+      await api(`/api/workflows/${autoWf.id}/run-batch`, {
+        method: 'POST',
+        body: JSON.stringify({
+          profileIds: pendingIds,
+          threads: 3,
+          closeAfter: true,
+          windowMode: 'tile',
+        }),
+      });
+      toast(`Đã kích hoạt Auto Login Gmail cho ${pendingIds.length} profile (3 luồng song song). Theo dõi log trực tiếp ở tab AI Workflow Studio!`);
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = 'Auto Login Gmail';
+      }, 3000);
+    } catch (err) {
+      toast('Lỗi khởi chạy Auto Login: ' + err.message, true);
+      if ($('btnBatchAutoLogin')) {
+        $('btnBatchAutoLogin').disabled = false;
+        $('btnBatchAutoLogin').textContent = 'Auto Login Gmail';
+      }
+    }
+  };
+}
+
 if ($('btnBulkClearSel')) {
   $('btnBulkClearSel').onclick = () => {
     state.selectedProfileIds.clear();

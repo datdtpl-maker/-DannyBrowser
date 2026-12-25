@@ -12,6 +12,7 @@ import {
   type WorkflowRow,
 } from './db.js';
 import { closeProfile, openProfile } from './browser-manager.js';
+import { generateTotpCode } from './totp.js';
 
 export type VisualStep =
   | { type: 'goto'; url: string; waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' }
@@ -155,11 +156,24 @@ export async function runWorkflowOnProfile(
       result = await executeVisualSteps(session.page, steps, log);
     } else {
       const fn = new AsyncFunction('page', 'context', 'browser', 'profile', 'params', 'log', 'sleep', wf.code);
+      const profRow = profile as any;
       result = await fn(
         session.page,
         session.context,
         session.browser,
-        { id: profile.id, name: profile.name, os: profile.os, fingerprint: session.fingerprint },
+        {
+          id: profile.id,
+          name: profile.name,
+          os: profile.os,
+          notes: profile.notes || '',
+          tags: profile.tags || '',
+          account_email: String(profRow.account_email || ''),
+          account_password: String(profRow.account_password || ''),
+          totp_secret: String(profRow.totp_secret || ''),
+          login_status: String(profRow.login_status || 'unknown'),
+          fingerprint: session.fingerprint,
+          getTotp: (secret?: string) => generateTotpCode(secret || String(profRow.totp_secret || '')),
+        },
         options?.params || {},
         log,
         sleep,
