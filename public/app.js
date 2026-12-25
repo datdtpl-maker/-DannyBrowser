@@ -928,12 +928,24 @@ function connectSse() {
     try {
       const b = JSON.parse(e.data);
       const pill = $('batchProgressPill');
+      const pBanner = $('profileBatchBanner');
+      const pText = $('profileBatchText');
       if (b.active) {
-        pill.textContent = `Đang chạy: ${b.completed}/${b.total} (${b.succeeded} OK, ${b.failed} lỗi)`;
-        pill.className = 'tag-pill st-running';
+        if (pill) {
+          pill.textContent = `Đang chạy: ${b.completed}/${b.total} (${b.succeeded} OK, ${b.failed} lỗi)`;
+          pill.className = 'tag-pill st-running';
+        }
+        if (pBanner && pText) {
+          pBanner.hidden = false;
+          pText.textContent = `⚡ ${b.workflowName}: xong ${b.completed}/${b.total} (${b.succeeded} thành công • ${b.failed} cần xử lý tay)`;
+        }
       } else if (b.total > 0) {
-        pill.textContent = `Xong: ${b.succeeded}/${b.total} thành công`;
-        pill.className = 'tag-pill st-stopped';
+        if (pill) {
+          pill.textContent = `Xong: ${b.succeeded}/${b.total} thành công`;
+          pill.className = 'tag-pill st-stopped';
+        }
+        if (pBanner) pBanner.hidden = true;
+        toast(`Hoàn tất ${b.workflowName}: ${b.succeeded}/${b.total} thành công • ${b.failed} lỗi`);
         refreshAll();
         loadRuns();
       }
@@ -1423,16 +1435,28 @@ if ($('btnCheckAllCookiesLive')) {
   };
 }
 
+if ($('btnProfileStopBatch')) {
+  $('btnProfileStopBatch').onclick = async () => {
+    await api('/api/workflows/stop-batch', { method: 'POST', body: '{}' });
+    toast('Đã gửi lệnh dừng Auto Login — đang đóng các luồng đang chạy...');
+  };
+}
+
 if ($('btnBatchAutoLogin')) {
   $('btnBatchAutoLogin').onclick = async () => {
     const selIds = Array.from(state.selectedProfileIds);
     if (selIds.length === 0) return toast('Hãy tích chọn các profile cần Auto Login trước', true);
-    const pendingIds = selIds.filter((id) => {
+    let pendingIds = selIds.filter((id) => {
       const p = state.profiles.find((x) => x.id === id);
       return p && p.login_status !== 'logged_in';
     });
     if (pendingIds.length === 0) {
       return toast('Tất cả profile đang chọn đều đã đăng nhập sẵn rồi!');
+    }
+    const threads = Math.max(1, Number($('bulkAutoLoginThreads')?.value || 1));
+    const limit = Math.max(0, Number($('bulkAutoLoginLimit')?.value || 0));
+    if (limit > 0 && pendingIds.length > limit) {
+      pendingIds = pendingIds.slice(0, limit);
     }
     try {
       const wfs = await api('/api/workflows');
@@ -1445,16 +1469,16 @@ if ($('btnBatchAutoLogin')) {
         method: 'POST',
         body: JSON.stringify({
           profileIds: pendingIds,
-          threads: 3,
+          threads,
           closeAfter: true,
-          windowMode: 'tile',
+          windowMode: threads === 1 ? 'normal' : 'tile',
         }),
       });
-      toast(`Đã kích hoạt Auto Login Gmail cho ${pendingIds.length} profile (3 luồng song song). Theo dõi log trực tiếp ở tab AI Workflow Studio!`);
+      toast(`Đã chạy Auto Login Gmail cho ${pendingIds.length} profile (${threads === 1 ? 'tuần tự từng profile 1' : threads + ' luồng song song'})!`);
       setTimeout(() => {
         btn.disabled = false;
         btn.textContent = 'Auto Login Gmail';
-      }, 3000);
+      }, 2500);
     } catch (err) {
       toast('Lỗi khởi chạy Auto Login: ' + err.message, true);
       if ($('btnBatchAutoLogin')) {
