@@ -11,7 +11,7 @@ export function registerLiveCookiePuller(fn: (profileId: number) => Promise<any[
   liveCookiePuller = fn;
 }
 
-export type LoginHealthStatus = 'logged_in' | 'need_login' | 'need_phone' | 'need_device';
+export type LoginHealthStatus = 'logged_in' | 'need_login' | 'need_phone' | 'need_device' | 'dead_account';
 
 export type CookieCheckResult = {
   profileId: number;
@@ -136,12 +136,14 @@ export async function checkProfileCookieLiveHttp(
   const { header, hasAuthCookies } = buildCookieHeader(cookies, 'www.google.com');
   const checkedAt = new Date().toISOString();
 
-  // Preserve 'need_phone' / 'need_device' warning until the account actually logs in successfully!
+  // Preserve 'need_phone' / 'need_device' / 'dead_account' warning until the account actually logs in successfully!
   const fallbackUnauthed: LoginHealthStatus =
     previousStatus === 'need_phone'
       ? 'need_phone'
       : previousStatus === 'need_device'
       ? 'need_device'
+      : previousStatus === 'dead_account'
+      ? 'dead_account'
       : 'need_login';
   let status: LoginHealthStatus = fallbackUnauthed;
   let detectedEmail = existingEmail;

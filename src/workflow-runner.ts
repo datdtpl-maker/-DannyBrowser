@@ -193,7 +193,9 @@ export async function runWorkflowOnProfile(
     const errMsg = err?.message || String(err);
     const durationMs = Date.now() - startedAt;
     log(`❌ Lỗi: ${errMsg}`);
-    if (/Duyệt thiết bị|NEED_DEVICE|challenge\/dp|challenge\/az/i.test(errMsg)) {
+    if (/không tồn tại|bị xóa|vô hiệu hóa|DEAD_ACCOUNT/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'dead_account');
+    } else if (/Duyệt thiết bị|NEED_DEVICE|challenge\/dp|challenge\/az/i.test(errMsg)) {
       setProfileLoginStatus(profile.id, 'need_device');
     } else if (/Cần SĐT|NEED_PHONE|số điện thoại/i.test(errMsg)) {
       setProfileLoginStatus(profile.id, 'need_phone');

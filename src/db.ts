@@ -458,11 +458,14 @@ for (let w = 0; w < 14; w++) {
   }
   const bodyTxt = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
   if (
+    bodyTxt.includes("couldn't find this account") ||
     bodyTxt.includes("couldn't find your google account") ||
+    bodyTxt.includes('không tìm thấy tài khoản này') ||
     bodyTxt.includes('không tìm thấy tài khoản google') ||
     bodyTxt.includes('was deleted') ||
     bodyTxt.includes('đã bị xóa')
   ) {
+    if (profile.markStatus) profile.markStatus('dead_account');
     throw new Error('Tài khoản không tồn tại hoặc đã bị xóa');
   }
   await sleep(1000);
@@ -503,6 +506,7 @@ for (let step = 0; step < 8; step++) {
     txt.includes('tài khoản của bạn đã bị vô hiệu hóa') ||
     curUrl.includes('disabled/explanation')
   ) {
+    if (profile.markStatus) profile.markStatus('dead_account');
     throw new Error('Tài khoản đã bị vô hiệu hóa (Disabled)');
   }
   if (await hasVisibleCaptcha()) {

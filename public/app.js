@@ -131,6 +131,7 @@ function getVisibleProfiles() {
   else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
   else if (activeLoginFilter === 'need_phone') rows = rows.filter((p) => p.login_status === 'need_phone');
   else if (activeLoginFilter === 'need_device') rows = rows.filter((p) => p.login_status === 'need_device');
+  else if (activeLoginFilter === 'dead_account') rows = rows.filter((p) => p.login_status === 'dead_account');
   else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
   return rows;
 }
@@ -170,6 +171,7 @@ function renderProfiles() {
   const needLoginTotal = state.profiles.filter((p) => p.login_status === 'need_login').length;
   const needPhoneTotal = state.profiles.filter((p) => p.login_status === 'need_phone').length;
   const needDeviceTotal = state.profiles.filter((p) => p.login_status === 'need_device').length;
+  const deadTotal = state.profiles.filter((p) => p.login_status === 'dead_account').length;
   const runningTotal = state.profiles.filter((p) => p.status === 'running').length;
   const hasGroupOrSearch = Boolean($('profileGroupFilter')?.value || $('profileSearch')?.value.trim());
 
@@ -192,6 +194,7 @@ function renderProfiles() {
     need_login: `Cần login (${needLoginTotal})`,
     need_phone: `Cần SĐT (${needPhoneTotal})`,
     need_device: `Duyệt thiết bị (${needDeviceTotal})`,
+    dead_account: `Acc chết (${deadTotal})`,
     running: `Đang mở (${runningTotal})`,
   };
   document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
@@ -222,6 +225,8 @@ function renderProfiles() {
           ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#ef444422;color:#dc2626;border:1px solid #ef444466;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu xác minh hoặc thêm SĐT khôi phục — mở tay hoặc tách nhóm xử lý">⚠ Cần SĐT${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_device'
           ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#8b5cf622;color:#7c3aed;border:1px solid #8b5cf666;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu phê duyệt đăng nhập ở thiết bị khác (chạm Có trên điện thoại/trình duyệt cũ)">📱 Duyệt thiết bị${ago ? ` • ${ago}` : ''}</button>`
+          : p.login_status === 'dead_account'
+          ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#64748b22;color:#475569;border:1px solid #64748b66;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google báo không tìm thấy tài khoản hoặc đã bị vô hiệu hóa — có thể lọc Acc chết và xóa hàng loạt">✖ Acc chết${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_login'
           ? `<button type="button" class="tag-pill st-unknown" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Cần login${ago ? ` • ${ago}` : ''}</button>`
           : `<button type="button" class="tag-pill st-stopped" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">Chưa check</button>`;
@@ -1511,6 +1516,7 @@ if ($('btnBatchAutoLogin')) {
       // Skip already-flagged 'need_phone' / 'need_device' profiles unless user explicitly filtered to that chip
       if (p.login_status === 'need_phone' && activeLoginFilter !== 'need_phone') return false;
       if (p.login_status === 'need_device' && activeLoginFilter !== 'need_device') return false;
+      if (p.login_status === 'dead_account' && activeLoginFilter !== 'dead_account') return false;
       return true;
     });
     if (pendingIds.length === 0) {
