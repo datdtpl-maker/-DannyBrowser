@@ -22,7 +22,7 @@ import {
 } from './fingerprint.js';
 import { prepareDannyUserDataForStandardChrome } from './omni-cookie-decryptor.js';
 import { getExtensionPathsForProfile } from './extensions.js';
-import { checkProfileCookieLiveHttp, registerLiveCookiePuller } from './cookie-health.js';
+import { checkProfileCookieLiveHttp, registerLiveCookiePuller, setProfileLoginStatus } from './cookie-health.js';
 import { startLocalProxyTunnel, type RunningProxyTunnel } from './proxy-tunnel.js';
 
 export type ActiveBrowserSession = {
@@ -514,12 +514,34 @@ export async function openProfile(
       const page = context.pages()[0] || (await context.newPage());
       await applyCdpOverrides(page, fp);
 
-      // Debounced auto-save whenever Danny finishes logging into Google/Gmail/YouTube in ANY tab
+      // Debounced auto-save + INSTANT auto-detection of Google Phone Verification even during manual login!
       let navSyncTimer: NodeJS.Timeout | null = null;
       const scheduleAuthCookieSync = (p: Page) => {
         p.on('framenavigated', (frame) => {
           if (frame !== p.mainFrame()) return;
           const u = frame.url();
+          // Instant detection when manual login hits Google phone verification (challenge/iap, challenge/ipp, idvreenable, speedbump/idv)
+          if (/accounts\.google\.com\/.*(challenge\/iap|challenge\/ipp|idvreenable|speedbump\/idv)/i.test(u)) {
+            setProfileLoginStatus(profile.id, 'need_phone');
+          } else if (/^https:\/\/accounts\.google\.com\//i.test(u)) {
+            // Also check after 1.5s if page renders a mandatory phone input (without Skip/Not now)
+            setTimeout(() => {
+              if (!activeSessions.has(profile.id) || p.isClosed()) return;
+              void p
+                .evaluate(() => {
+                  const hasTel = Boolean(document.querySelector('input[type="tel"], #phoneNumberId, input[name="phoneNumber"]'));
+                  if (!hasTel) return false;
+                  const btns = Array.from(document.querySelectorAll('button, a')).map((b) => (b.textContent || '').trim().toLowerCase());
+                  const hasSkip = btns.some((t) => t === 'skip' || t === 'not now' || t === 'bỏ qua' || t === 'để sau');
+                  return !hasSkip;
+                })
+                .then((mandatoryPhone) => {
+                  if (mandatoryPhone) setProfileLoginStatus(profile.id, 'need_phone');
+                })
+                .catch(() => {});
+            }, 1500);
+          }
+
           if (/^https:\/\/(www\.google\.com|mail\.google\.com|myaccount\.google\.com|accounts\.google\.com|www\.youtube\.com)/i.test(u)) {
             if (navSyncTimer) clearTimeout(navSyncTimer);
             navSyncTimer = setTimeout(() => {

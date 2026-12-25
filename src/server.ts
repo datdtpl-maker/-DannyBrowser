@@ -79,6 +79,7 @@ import {
   checkProfileCookieLiveHttp,
   cookieHealthEvents,
   getCookieHealthStatus,
+  setProfileLoginStatus,
   startRealtimeCookieMonitorLoop,
 } from './cookie-health.js';
 
@@ -397,6 +398,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       moved += Number(stmt.run(b.groupId ?? null, pid).changes);
     }
     return sendJson(res, 200, { ok: true, moved });
+  }
+  if (path === '/api/profiles/bulk-login-status' && method === 'POST') {
+    const b = await readJson<{ profileIds: number[]; status: 'logged_in' | 'need_login' | 'need_phone' }>();
+    const ids = Array.isArray(b.profileIds) ? b.profileIds.map(Number).filter((n) => n > 0) : [];
+    if (ids.length === 0) return sendJson(res, 400, { error: 'Chưa chọn profile nào' });
+    const st = b.status === 'need_phone' || b.status === 'logged_in' ? b.status : 'need_login';
+    for (const pid of ids) {
+      setProfileLoginStatus(pid, st);
+    }
+    return sendJson(res, 200, { ok: true, updated: ids.length, status: st });
   }
   if (path === '/api/profiles/bulk-import-accounts' && method === 'POST') {
     const b = await readJson<{

@@ -1545,6 +1545,21 @@ if ($('btnBatchAutoLogin')) {
   };
 }
 
+if ($('btnBulkMarkPhone')) {
+  $('btnBulkMarkPhone').onclick = async () => {
+    const visibleIds = getVisibleProfiles().map((p) => p.id);
+    const ids = Array.from(state.selectedProfileIds).filter((id) => visibleIds.includes(id));
+    if (ids.length === 0) return toast('Chọn ít nhất 1 profile trước nhé', true);
+    await api('/api/profiles/bulk-login-status', {
+      method: 'POST',
+      body: JSON.stringify({ profileIds: ids, status: 'need_phone' }),
+    });
+    toast(`Đã chuyển ${ids.length} profile sang trạng thái ⚠ Cần SĐT`);
+    state.selectedProfileIds.clear();
+    await loadProfiles();
+  };
+}
+
 if ($('btnBulkClearSel')) {
   $('btnBulkClearSel').onclick = () => {
     state.selectedProfileIds.clear();
