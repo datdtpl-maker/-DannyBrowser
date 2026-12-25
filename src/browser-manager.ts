@@ -571,16 +571,19 @@ export async function openProfile(
       const stealthScript = buildStealthInitScript(fp);
       await context.addInitScript(stealthScript).catch(() => {});
 
-      // In hidden 10-thread pump mode, abort heavy third-party ad/video iframes on warmup news sites
-      // (NEVER touches google.com, GA4/GTM, khaihoanderma.com, or khaihoanpharma.com!) -> cuts ~70% Chrome renderer RAM!
+      // In hidden 8-thread pump mode, abort heavy third-party ad/video/warmup-news image bloat
+      // (NEVER touches google.*, gstatic, googleusercontent, GA4/GTM, khaihoanderma.com, or khaihoanpharma.com!) -> cuts Chrome RAM massively!
       if (isHidden) {
         const AD_BLOAT_RE = /(googlesyndication\.com|doubleclick\.net|adservice\.google\.|adnxs\.com|criteo\.(com|net)|mgid\.com|taboola\.com|outbrain\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|admicro\.vn|eclick\.vn|ants\.vn|yomedia\.vn|smartadserver\.com|amazon-adsystem\.com)/i;
+        const KEEP_MEDIA_RE = /(khaihoan(derma|pharma)\.com|google\.com|google\.com\.vn|gstatic\.com|googleusercontent\.com|googleapis\.com|googletagmanager\.com|google-analytics\.com)/i;
         await context
           .route('**/*', (route) => {
             const url = route.request().url();
             if (AD_BLOAT_RE.test(url)) return route.abort();
             const rtype = route.request().resourceType();
-            if (rtype === 'media' && !/khaihoan(derma|pharma)\.com/i.test(url)) return route.abort();
+            if ((rtype === 'media' || rtype === 'image' || rtype === 'font') && !KEEP_MEDIA_RE.test(url)) {
+              return route.abort();
+            }
             return route.continue();
           })
           .catch(() => {});

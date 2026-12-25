@@ -1,6 +1,6 @@
 // TypeScript (Node.js ESM, Windows) — 1:1 Telegram Bot Controller running directly on DannyBrowser Studio
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
@@ -11,6 +11,15 @@ import { scanUnreviewedNewArrivals } from './codex-sync/scan-new-arrivals.js';
 import { prepareRoundKeywordPlan, prefetchNextRoundPlan } from './codex-sync/round-keyword-planner.js';
 import { syncAllSiteProductsIfStale } from './codex-sync/sync-pharma-products.js';
 import { syncAllKeywordHunterIfStale } from './codex-sync/sync-keyword-hunter.js';
+
+function appendPumpLog(line: string): void {
+  try {
+    const dir = join(APP_ROOT, 'logs');
+    mkdirSync(dir, { recursive: true });
+    const ts = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' });
+    appendFileSync(join(dir, 'pump.log'), `[${ts}] ${line}\n`, 'utf8');
+  } catch {}
+}
 
 function readCodexEnvValue(key: string): string {
   for (const p of [join(APP_ROOT, '.env'), 'C:\\Codex\\.env']) {
@@ -83,7 +92,7 @@ async function tgApi(token: string, method: string, body?: Record<string, unknow
 
 const MAIN_KEYBOARD = {
   inline_keyboard: [
-    [{ text: '🚀 Bơm Toàn Bộ (10 luồng • Proxy + Mạng nhà)', callback_data: 'db_pump_all' }],
+    [{ text: '🚀 Bơm Toàn Bộ (8 luồng • 5 Proxy + 3 Mạng nhà)', callback_data: 'db_pump_all' }],
     [
       { text: '💎 Bơm Core SEO (Acc Google Live)', callback_data: 'db_pump_live' },
       { text: '🌱 Warm-up Profile Trắng', callback_data: 'db_warmup_guest' },
@@ -377,8 +386,11 @@ async function runTrafficLoopFromTelegram(
       let reviewsEngaged = 0;
       let eeatVisited = 0;
       let breadcrumbClicks = 0;
+      let lastFailNote = '';
+      let retriedOk = 0;
       let lastEditAt = 0;
       const startedAt = Date.now();
+      appendPumpLog(`=== START ROUND ${tgState.round} | profiles=${roundProfileIds.length} | threads=${effectiveThreads} (${networkModeLabel}) ===`);
 
       const updateLiveProgressCard = async (force = false) => {
         if (!progressMsgId) return;
@@ -386,25 +398,27 @@ async function runTrafficLoopFromTelegram(
         if (!force && now - lastEditAt < 6500) return;
         lastEditAt = now;
         const runningPreview = Array.from(activeRunning.values()).slice(0, 10).join(', ') || 'Đang chuyển phiên...';
+        const failLine = lastFailNote ? `\n• ⚠️ Lỗi gần nhất: <code>${escHtml(lastFailNote)}</code>` : '';
+        const retryTag = retriedOk > 0 ? ` • 🔁 ${retriedOk} tự cứu` : '';
         await tgEditMessage(
           chatId,
           progressMsgId,
           [
             `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
             `━━━━━━━━━━━━━━━━━━━━`,
-            `<blockquote>• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 📋 Tiến độ: <b>${tgState.completed}/${roundProfileIds.length}</b> (🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi)\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)\n• 👤 Đang chạy (${activeRunning.size}): <code>${escHtml(runningPreview)}</code></blockquote>`,
+            `<blockquote>• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 📋 Tiến độ: <b>${tgState.completed}/${roundProfileIds.length}</b> (🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi${retryTag})\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)\n• 👤 Đang chạy (${activeRunning.size}): <code>${escHtml(runningPreview)}</code>${failLine}</blockquote>`,
           ].join('\n'),
         );
       };
 
-      // Periodic heartbeat keeps Telegram live card 100% accurate (fixes showing 9/10 right after worker 10 starts!)
+      // Periodic heartbeat keeps Telegram live card 100% accurate
       const progressHeartbeat = setInterval(() => {
         if (!tgState.abortRequested) void updateLiveProgressCard(true);
       }, 15_000);
 
       const waitForSafeFreeRam = async () => {
-        // Protect 16GB machine from disk-swap lag: if free RAM < 1.25GB, wait briefly before spawning another Chrome
-        const MIN_FREE_BYTES = 1.25 * 1024 * 1024 * 1024;
+        // Protect 16GB machine from disk-swap lag & Chrome OOM: keep >= 1.6GB free before spawning next Chrome
+        const MIN_FREE_BYTES = 1.6 * 1024 * 1024 * 1024;
         let waited = 0;
         while (!tgState.abortRequested && os.freemem() < MIN_FREE_BYTES && waited < 90_000) {
           await new Promise((r) => setTimeout(r, 4000));
@@ -415,7 +429,7 @@ async function runTrafficLoopFromTelegram(
       const worker = async (wIdx: number) => {
         if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 3500));
         const netOvr = slotOverrides[wIdx];
-        const slotTag = netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct';
+        const baseSlotTag = netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'Direct';
         for (const pid of shards[wIdx]) {
           if (tgState.abortRequested) break;
           await waitForSafeFreeRam();
@@ -423,13 +437,44 @@ async function runTrafficLoopFromTelegram(
           activeRunning.set(pid, `#${pid}`);
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
-          const res = await runCodexScriptOnDannyProfile({
+          let usedOvr = netOvr;
+          let slotTag = baseSlotTag;
+          let wasRetried = false;
+          let res = await runCodexScriptOnDannyProfile({
             scriptFile: 'khaihoan-derma-rank-qa.js',
             profileId: pid,
             windowMode: 'hidden',
             closeAfter: true,
-            networkOverride: netOvr,
+            networkOverride: usedOvr,
           });
+
+          // Smart 1-time auto-retry on early transient failures (< 4 min: proxy 4G drop, CDP hiccup, or tab OOM)
+          if (!res.ok && !tgState.abortRequested && res.elapsedMs < 240_000) {
+            const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
+            const isNetErr = /proxy|tunnel|ERR_CONNECTION|ECONNRESET|ETIMEDOUT|timeout|net::ERR_/i.test(firstErr);
+            if (usedOvr.mode === 'proxy' && isNetErr) {
+              usedOvr = { mode: 'direct' };
+              slotTag = 'Direct(retry)';
+            } else {
+              slotTag = `${baseSlotTag}(retry)`;
+            }
+            wasRetried = true;
+            appendPumpLog(`[R${tgState.round}] #${pid} (${baseSlotTag}) RETRY after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr} -> next=${slotTag}`);
+            await new Promise((r) => setTimeout(r, 5000));
+            if (!tgState.abortRequested) {
+              await waitForSafeFreeRam();
+            }
+            if (!tgState.abortRequested) {
+              res = await runCodexScriptOnDannyProfile({
+                scriptFile: 'khaihoan-derma-rank-qa.js',
+                profileId: pid,
+                windowMode: 'hidden',
+                closeAfter: true,
+                networkOverride: usedOvr,
+              });
+            }
+          }
+
           activeRunning.delete(pid);
           if (tgState.abortRequested) break;
 
@@ -446,7 +491,8 @@ async function runTrafficLoopFromTelegram(
 
           if (res.ok) {
             okCount++;
-            if (netOvr.mode === 'proxy') proxyOk++;
+            if (wasRetried) retriedOk++;
+            if (usedOvr.mode === 'proxy') proxyOk++;
             else directOk++;
             if (d.keyword || dPages > 0) {
               dermaSessions++;
@@ -469,9 +515,15 @@ async function runTrafficLoopFromTelegram(
             if (out.micro?.reviewsEngaged || d.reviewsEngaged || p.reviewsEngaged) reviewsEngaged++;
             if (out.micro?.eeatVisited || d.eeatVisited || p.eeatVisited) eeatVisited++;
             if (out.micro?.breadcrumbClicks || d.breadcrumbClicks || p.breadcrumbClicks) breadcrumbClicks++;
+            appendPumpLog(
+              `[R${tgState.round}] #${pid} (${slotTag}) OK ${Math.round(res.elapsedMs / 1000)}s | Derma:${dCh} R${dRank} ${dPages}p | Pharma:${pCh} R${pRank} ${pPages}p`,
+            );
           } else {
             failCount++;
-            failedSummary.push(`#${pid}(${slotTag})`);
+            const shortErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 95);
+            lastFailNote = `#${pid}(${slotTag}): ${shortErr}`;
+            failedSummary.push(lastFailNote);
+            appendPumpLog(`[R${tgState.round}] #${pid} (${slotTag}) FAIL ${Math.round(res.elapsedMs / 1000)}s | err=${shortErr}`);
           }
 
           roundRows.push({
@@ -773,7 +825,7 @@ async function handleTelegramUpdate(upd: any) {
     if (data === 'db_pump_all') {
       const ids = listProfiles().map((p) => p.id).sort((a, b) => a - b);
       const targetIds = ids.length > 0 ? ids : Array.from({ length: 30 }, (_, i) => 37 + i);
-      void runTrafficLoopFromTelegram(chatId, targetIds, 10, true, 'all');
+      void runTrafficLoopFromTelegram(chatId, targetIds, 8, true, 'all');
     } else if (data === 'db_pump_live') {
       const liveIds = listProfiles()
         .filter((p) => p.login_status === 'logged_in')
@@ -783,7 +835,7 @@ async function handleTelegramUpdate(upd: any) {
         await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Chưa có profile nào ở trạng thái Đã login.' });
         return;
       }
-      void runTrafficLoopFromTelegram(chatId, liveIds, 10, true, 'live_only');
+      void runTrafficLoopFromTelegram(chatId, liveIds, 8, true, 'live_only');
     } else if (data === 'db_warmup_guest') {
       void runGuestWarmupFromTelegram(chatId);
     } else if (data === 'db_test_one') {
