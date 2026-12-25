@@ -1465,9 +1465,10 @@ if ($('btnBatchAutoLogin')) {
       const btn = $('btnBatchAutoLogin');
       btn.disabled = true;
       btn.textContent = `Đang chạy (${pendingIds.length})...`;
-      await api(`/api/workflows/${autoWf.id}/run-batch`, {
+      await api('/api/workflows/run-batch', {
         method: 'POST',
         body: JSON.stringify({
+          workflowId: autoWf.id,
           profileIds: pendingIds,
           threads,
           closeAfter: true,
