@@ -22,7 +22,7 @@ import {
 } from './fingerprint.js';
 import { prepareDannyUserDataForStandardChrome } from './omni-cookie-decryptor.js';
 import { getExtensionPathsForProfile } from './extensions.js';
-import { checkProfileCookieLiveHttp } from './cookie-health.js';
+import { checkProfileCookieLiveHttp, registerLiveCookiePuller } from './cookie-health.js';
 import { startLocalProxyTunnel, type RunningProxyTunnel } from './proxy-tunnel.js';
 
 export type ActiveBrowserSession = {
@@ -38,6 +38,7 @@ export type ActiveBrowserSession = {
   tunnel: RunningProxyTunnel | null;
   fingerprint: FingerprintConfig;
   startedAt: string;
+  cookieSyncTimer?: NodeJS.Timeout;
 };
 
 const activeSessions = new Map<number, ActiveBrowserSession>();
@@ -328,6 +329,68 @@ async function injectCookiesViaCdp(context: BrowserContext, page: Page, cookies:
   return injected;
 }
 
+async function syncLiveCookiesToDb(
+  profileId: number,
+  context: BrowserContext,
+  page: Page,
+  triggerHealthCheck = false,
+): Promise<boolean> {
+  try {
+    const targetPage = !page.isClosed() ? page : context.pages().find((p) => !p.isClosed());
+    if (!targetPage) return false;
+    const liveCookies = await readAllCookiesViaCdp(context, targetPage);
+    if (liveCookies.length === 0) return false;
+
+    const prof = getProfile(profileId);
+    let existingArr: any[] = [];
+    try {
+      const arr = JSON.parse(prof?.cookies_json || '[]');
+      if (Array.isArray(arr)) existingArr = arr;
+    } catch {}
+
+    const existingHasGoogle = existingArr.some(
+      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
+    );
+    const liveHasGoogle = liveCookies.some(
+      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
+    );
+
+    const safeToOverwrite =
+      (existingArr.length === 0 || liveCookies.length >= Math.floor(existingArr.length * 0.4) || liveHasGoogle) &&
+      (!existingHasGoogle || liveHasGoogle);
+
+    if (!safeToOverwrite) return false;
+
+    const prevJson = prof?.cookies_json || '[]';
+    const nextJson = JSON.stringify(liveCookies);
+    const changed = nextJson !== prevJson;
+    if (changed) {
+      updateProfile(profileId, { cookies_json: nextJson });
+    }
+    if (triggerHealthCheck || (changed && liveHasGoogle && String((prof as any)?.login_status || '') !== 'logged_in')) {
+      void checkProfileCookieLiveHttp(profileId, { skipLivePull: true }).catch(() => {});
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+registerLiveCookiePuller(async (profileId: number) => {
+  const sess = activeSessions.get(profileId);
+  if (!sess || !sess.browser.isConnected()) return null;
+  const activeP = sess.context.pages().find((p) => !p.isClosed()) || sess.page;
+  if (!activeP || activeP.isClosed()) return null;
+  await syncLiveCookiesToDb(profileId, sess.context, activeP, false);
+  const fresh = getProfile(profileId);
+  try {
+    const arr = JSON.parse(fresh?.cookies_json || '[]');
+    return Array.isArray(arr) ? arr : null;
+  } catch {
+    return null;
+  }
+});
+
 export async function openProfile(
   profileId: number,
   options?: { windowMode?: 'tile' | 'normal' | 'hidden'; skipStartupUrl?: boolean },
@@ -451,9 +514,27 @@ export async function openProfile(
       const page = context.pages()[0] || (await context.newPage());
       await applyCdpOverrides(page, fp);
 
-      // Automatically apply CDP overrides to every new tab opened manually or by scripts
+      // Debounced auto-save whenever Danny finishes logging into Google/Gmail/YouTube in ANY tab
+      let navSyncTimer: NodeJS.Timeout | null = null;
+      const scheduleAuthCookieSync = (p: Page) => {
+        p.on('framenavigated', (frame) => {
+          if (frame !== p.mainFrame()) return;
+          const u = frame.url();
+          if (/^https:\/\/(www\.google\.com|mail\.google\.com|myaccount\.google\.com|accounts\.google\.com|www\.youtube\.com)/i.test(u)) {
+            if (navSyncTimer) clearTimeout(navSyncTimer);
+            navSyncTimer = setTimeout(() => {
+              if (!activeSessions.has(profile.id)) return;
+              void syncLiveCookiesToDb(profile.id, context, p, true);
+            }, 2200);
+          }
+        });
+      };
+      scheduleAuthCookieSync(page);
+
+      // Automatically apply CDP overrides & live cookie auto-save to every new tab opened manually or by scripts
       context.on('page', (newPage) => {
         void applyCdpOverrides(newPage, fp);
+        scheduleAuthCookieSync(newPage);
       });
 
       // Restore saved cookies if Chromium's live cookie jar is missing them or missing Google auth cookies
@@ -491,11 +572,22 @@ export async function openProfile(
       activeSessions.set(profile.id, session);
       updateProfile(profile.id, { status: 'running', last_opened_at: session.startedAt });
 
+      // Periodically sync live cookies every 5s while open so manual login saves immediately & closing Chrome via X never loses cookies!
+      session.cookieSyncTimer = setInterval(() => {
+        if (!activeSessions.has(profile.id) || !browser.isConnected()) return;
+        const activeP = context.pages().find((p) => !p.isClosed()) || page;
+        void syncLiveCookiesToDb(profile.id, context, activeP, false);
+      }, 5_000);
+
       const cleanup = async () => {
         if (!activeSessions.has(profile.id)) return;
+        if (session.cookieSyncTimer) clearInterval(session.cookieSyncTimer);
+        if (navSyncTimer) clearTimeout(navSyncTimer);
         activeSessions.delete(profile.id);
         updateProfile(profile.id, { status: 'stopped' });
         if (tunnel) await tunnel.close().catch(() => {});
+        // Re-check saved cookie status right after Chrome closes via X button
+        void checkProfileCookieLiveHttp(profile.id).catch(() => {});
       };
 
       browser.once('disconnected', () => {
@@ -533,33 +625,11 @@ export async function closeProfile(profileId: number): Promise<boolean> {
     updateProfile(profileId, { status: 'stopped' });
     return false;
   }
+  if (sess.cookieSyncTimer) clearInterval(sess.cookieSyncTimer);
   activeSessions.delete(profileId);
   try {
-    const liveCookies = await readAllCookiesViaCdp(sess.context, sess.page);
-    const prof = getProfile(profileId);
-    let existingArr: any[] = [];
-    try {
-      const arr = JSON.parse(prof?.cookies_json || '[]');
-      if (Array.isArray(arr)) existingArr = arr;
-    } catch {}
-    const existingHasGoogle = existingArr.some(
-      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
-    );
-    const liveHasGoogle = liveCookies.some(
-      (c) => String(c.domain || '').includes('google.com') && (c.name === 'SID' || c.name === '__Secure-1PSID'),
-    );
-
-    // Never overwrite valid saved Google auth cookies if a launch was aborted/empty
-    const safeToOverwrite =
-      liveCookies.length > 0 &&
-      (existingArr.length === 0 || liveCookies.length >= Math.floor(existingArr.length * 0.4)) &&
-      (!existingHasGoogle || liveHasGoogle);
-
-    if (safeToOverwrite) {
-      updateProfile(profileId, { cookies_json: JSON.stringify(liveCookies), status: 'stopped' });
-    } else {
-      updateProfile(profileId, { status: 'stopped' });
-    }
+    await syncLiveCookiesToDb(profileId, sess.context, sess.page, false);
+    updateProfile(profileId, { status: 'stopped' });
   } catch {
     updateProfile(profileId, { status: 'stopped' });
   }

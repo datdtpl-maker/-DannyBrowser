@@ -6,6 +6,11 @@ import { sendTelegramAlertIfRunning } from './telegram-controller.js';
 
 export const cookieHealthEvents = new EventEmitter();
 
+let liveCookiePuller: ((profileId: number) => Promise<any[] | null>) | null = null;
+export function registerLiveCookiePuller(fn: (profileId: number) => Promise<any[] | null>): void {
+  liveCookiePuller = fn;
+}
+
 export type CookieCheckResult = {
   profileId: number;
   profileName: string;
@@ -68,17 +73,32 @@ function buildCookieHeader(cookies: any[], targetHost: string): { header: string
  * Checks whether a profile's Google/Gmail cookies are LIVE in ~300ms using pure HTTPS GET
  * (zero Chrome processes spawned, zero RAM spike, zero session revocation!).
  */
-export async function checkProfileCookieLiveHttp(profileId: number): Promise<CookieCheckResult> {
+export async function checkProfileCookieLiveHttp(
+  profileId: number,
+  options?: { skipLivePull?: boolean },
+): Promise<CookieCheckResult> {
   const startedAt = Date.now();
+  // Pull & save live CDP cookies FIRST if this profile is currently open in Chrome
+  let liveCookies: any[] | null = null;
+  if (!options?.skipLivePull && liveCookiePuller) {
+    try {
+      liveCookies = await liveCookiePuller(profileId);
+    } catch {}
+  }
+
   const prof = getProfile(profileId) as any;
   if (!prof) {
     throw new Error(`Không tìm thấy Profile #${profileId}`);
   }
 
   let cookies: any[] = [];
-  try {
-    cookies = JSON.parse(prof.cookies_json || '[]');
-  } catch {}
+  if (Array.isArray(liveCookies) && liveCookies.length > 0) {
+    cookies = liveCookies;
+  } else {
+    try {
+      cookies = JSON.parse(prof.cookies_json || '[]');
+    } catch {}
+  }
 
   const previousStatus = String(prof.login_status || 'unknown');
   const existingEmail =
@@ -108,7 +128,10 @@ export async function checkProfileCookieLiveHttp(profileId: number): Promise<Coo
         signal: AbortSignal.timeout(10000),
       });
       const html = await res.text();
-      if (html.includes('SignOutOptions')) {
+      if (res.status === 429 || res.url.includes('/sorry/')) {
+        errorMsg = `HTTP ${res.status} rate-limited`;
+        status = previousStatus === 'logged_in' ? 'logged_in' : 'need_login';
+      } else if (html.includes('SignOutOptions')) {
         status = 'logged_in';
         const m = html.match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
         if (m && !detectedEmail) detectedEmail = m[0].toLowerCase();
