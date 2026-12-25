@@ -412,6 +412,34 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
     return sendJson(res, 200, { ok: true, updated: ids.length, status: st });
   }
+  if (path === '/api/profiles/bulk-assign-proxy' && method === 'POST') {
+    const b = await readJson<{ profileIds: number[]; mode?: 'round-robin' | 'specific' | 'direct'; proxyId?: number | null }>();
+    const ids = Array.isArray(b.profileIds) ? b.profileIds.map(Number).filter((n) => n > 0) : [];
+    if (ids.length === 0) return sendJson(res, 400, { error: 'Chưa chọn profile nào' });
+    const mode = b.mode || 'round-robin';
+    const stmt = getDb().prepare(`UPDATE profiles SET proxy_id = ? WHERE id = ?`);
+    let updated = 0;
+
+    if (mode === 'direct') {
+      for (const pid of ids) updated += Number(stmt.run(null, pid).changes);
+      return sendJson(res, 200, { ok: true, updated, mode });
+    }
+    if (mode === 'specific') {
+      const pidTarget = b.proxyId ? Number(b.proxyId) : null;
+      for (const pid of ids) updated += Number(stmt.run(pidTarget, pid).changes);
+      return sendJson(res, 200, { ok: true, updated, mode, proxyId: pidTarget });
+    }
+    const proxies = listProxies();
+    const alive = proxies.filter((p) => p.status === 'alive');
+    const pool = alive.length > 0 ? alive : proxies;
+    if (pool.length === 0) {
+      return sendJson(res, 400, { error: 'Kho proxy đang trống — hãy thêm proxy ở tab Quản lý Proxy trước' });
+    }
+    for (let i = 0; i < ids.length; i++) {
+      updated += Number(stmt.run(pool[i % pool.length].id, ids[i]).changes);
+    }
+    return sendJson(res, 200, { ok: true, updated, mode: 'round-robin', proxyPoolCount: pool.length });
+  }
   if (path === '/api/profiles/bulk-import-accounts' && method === 'POST') {
     const b = await readJson<{
       accountsText: string;

@@ -237,7 +237,7 @@ function renderProfiles() {
         .replace('xxproxycom.ddns.net', 'xxproxy');
       const osShort = String(p.os || 'windows').toLowerCase() === 'windows' ? 'Win11' : String(p.os || '').toUpperCase();
 
-      return `<tr>
+      return `<tr data-prof-id="${p.id}" oncontextmenu="window.openRowContextMenu(event, ${p.id})">
         <td><input type="checkbox" class="prof-chk" data-id="${p.id}" ${checked} /></td>
         <td>
           <div class="prof-cell-main">
@@ -267,7 +267,6 @@ function renderProfiles() {
                 ? `<button class="btn btn-sm btn-danger" onclick="window.closeProf(${p.id})">Đóng</button>`
                 : `<button class="btn btn-sm btn-success" onclick="window.openProf(${p.id})">Mở</button>`
             }
-            <button type="button" class="btn-more" onclick="window.toggleRowMenu(event, ${p.id})" title="Thao tác khác">⋯</button>
           </div>
         </td>
       </tr>`;
@@ -1447,36 +1446,150 @@ window.markSingleStatus = async (id, status, label) => {
   }
 };
 
-window.toggleRowMenu = (ev, id) => {
+let assignProxyTargetIds = [];
+
+window.openAssignProxyModal = (ids, titleLabel) => {
+  window.closeRowMenus();
+  assignProxyTargetIds = Array.isArray(ids) ? ids.map(Number).filter((n) => n > 0) : [];
+  if (assignProxyTargetIds.length === 0) return toast('Chưa chọn profile nào để gán Proxy', true);
+  if ($('assignProxyTitle')) {
+    $('assignProxyTitle').textContent = titleLabel || `Gán Proxy (${assignProxyTargetIds.length} profile)`;
+  }
+  const sel = $('apProxyId');
+  if (sel) {
+    sel.innerHTML = (state.proxies || [])
+      .map((p) => `<option value="${p.id}">[${String(p.protocol || 'http').toUpperCase()}] ${esc(p.name || p.host)} (${esc(p.host)}:${p.port}) ${p.status === 'alive' ? '● Live' : ''}</option>`)
+      .join('') || '<option value="">-- Kho Proxy đang trống --</option>';
+  }
+  const modeSel = $('apMode');
+  if (modeSel) {
+    modeSel.value = assignProxyTargetIds.length === 1 ? 'specific' : 'round-robin';
+    if ($('apSpecificWrap')) $('apSpecificWrap').hidden = modeSel.value !== 'specific';
+  }
+  if ($('assignProxyModal')) $('assignProxyModal').hidden = false;
+};
+
+if ($('apMode')) {
+  $('apMode').onchange = () => {
+    if ($('apSpecificWrap')) $('apSpecificWrap').hidden = $('apMode').value !== 'specific';
+  };
+}
+if ($('closeAssignProxyModal')) {
+  $('closeAssignProxyModal').onclick = $('cancelAssignProxyModal').onclick = () => {
+    $('assignProxyModal').hidden = true;
+  };
+}
+if ($('saveAssignProxyModal')) {
+  $('saveAssignProxyModal').onclick = async () => {
+    try {
+      const mode = $('apMode').value;
+      const proxyId = mode === 'specific' ? Number($('apProxyId').value || 0) || null : null;
+      if (mode === 'specific' && !proxyId) return toast('Hãy chọn 1 Proxy cụ thể', true);
+      const r = await api('/api/profiles/bulk-assign-proxy', {
+        method: 'POST',
+        body: JSON.stringify({ profileIds: assignProxyTargetIds, mode, proxyId }),
+      });
+      $('assignProxyModal').hidden = true;
+      const modeText = mode === 'direct' ? 'Direct (Mạng máy)' : mode === 'round-robin' ? `chia đều ${r.proxyPoolCount || ''} Proxy sống` : 'Proxy đã chọn';
+      toast(`Đã gán ${modeText} cho ${r.updated} profile`);
+      await loadProfiles();
+    } catch (err) {
+      toast('Lỗi gán Proxy: ' + err.message, true);
+    }
+  };
+}
+
+if ($('btnBulkAssignProxy')) {
+  $('btnBulkAssignProxy').onclick = () => {
+    const visibleIds = getVisibleProfiles().map((p) => p.id);
+    const ids = Array.from(state.selectedProfileIds).filter((id) => visibleIds.includes(id));
+    window.openAssignProxyModal(ids, `Gán Proxy cho ${ids.length} profile đã chọn`);
+  };
+}
+
+window.markBulkStatus = async (ids, status, label) => {
+  window.closeRowMenus();
+  if (!ids || ids.length === 0) return;
+  try {
+    await api('/api/profiles/bulk-login-status', {
+      method: 'POST',
+      body: JSON.stringify({ profileIds: ids, status }),
+    });
+    toast(`Đã chuyển ${ids.length} profile → ${label}`);
+    await loadProfiles();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+function positionFloatingMenu(el, x, y) {
+  el.hidden = false;
+  const menuRect = el.getBoundingClientRect();
+  const menuW = Math.max(218, menuRect.width || 218);
+  const menuH = Math.max(260, menuRect.height || 300);
+  const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, x));
+  const top = y + menuH + 8 > window.innerHeight ? Math.max(8, y - menuH) : Math.max(8, y);
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+window.openRowContextMenu = (ev, id) => {
+  ev.preventDefault();
   ev.stopPropagation();
   const el = ensureGlobalRowMenu();
-  if (!el.hidden && openRowMenuProfileId === id) {
-    window.closeRowMenus();
+  const visibleIds = getVisibleProfiles().map((p) => p.id);
+  const selectedVisible = Array.from(state.selectedProfileIds).filter((x) => visibleIds.includes(x));
+
+  // If right-clicking inside a multi-selection, show full Bulk Context Menu!
+  if (selectedVisible.length > 1 && state.selectedProfileIds.has(id)) {
+    openRowMenuProfileId = -1;
+    const idsJson = JSON.stringify(selectedVisible);
+    el.innerHTML = `
+      <div class="action-menu-head">Thao tác ${selectedVisible.length} profile đang chọn</div>
+      <button type="button" onclick='window.openAssignProxyModal(${idsJson}, "Gán Proxy (${selectedVisible.length} profile)")'>🌐 Gán Proxy (${selectedVisible.length} profile)...</button>
+      <button type="button" onclick="window.closeRowMenus();$('btnBatchAutoLogin')?.click()">⚡ Auto Login Gmail</button>
+      <button type="button" onclick="window.closeRowMenus();$('btnBatchOpen')?.click()">▶ Mở trình duyệt đã chọn</button>
+      <button type="button" onclick="window.closeRowMenus();$('btnCheckAllCookiesLive')?.click()">🔍 Check Live Cookies</button>
+      <div class="action-menu-sep"></div>
+      <button type="button" onclick='window.markBulkStatus(${idsJson}, "need_phone", "⚠ Cần SĐT")'>⚠ Gắn Cần SĐT</button>
+      <button type="button" onclick='window.markBulkStatus(${idsJson}, "need_device", "📱 Duyệt thiết bị")'>📱 Gắn Duyệt thiết bị</button>
+      <button type="button" onclick='window.markBulkStatus(${idsJson}, "dead_account", "✖ Lỗi / Chết")'>✖ Gắn Lỗi / Chết</button>
+      <div class="action-menu-sep"></div>
+      <button type="button" class="danger" onclick="window.closeRowMenus();$('btnBatchDelete')?.click()">🗑 Xóa ${selectedVisible.length} profile</button>
+    `;
+    positionFloatingMenu(el, ev.clientX, ev.clientY);
     return;
   }
+
   const p = state.profiles.find((x) => x.id === id);
   if (!p) return;
   openRowMenuProfileId = id;
   const safeName = esc(p.name).replace(/'/g, '&#39;');
+  const isRun = p.status === 'running';
   el.innerHTML = `
-    <button type="button" onclick="window.closeRowMenus();window.editProf(${p.id})">Sửa thông tin &amp; Vân tay</button>
-    <button type="button" onclick="window.closeRowMenus();window.openCookies(${p.id}, '${safeName}')">Quản lý Cookies (${p.cookies_count || 0})</button>
-    <button type="button" onclick="window.closeRowMenus();window.checkProfLogin(${p.id})">Kiểm tra login Gmail</button>
-    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_phone', '⚠ Cần SĐT')">Gắn trạng thái Cần SĐT</button>
-    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_device', '📱 Duyệt thiết bị')">Gắn Duyệt thiết bị</button>
-    <button type="button" onclick="window.markSingleStatus(${p.id}, 'dead_account', '✖ Lỗi / Chết')">Gắn Lỗi / Chết</button>
-    <button type="button" onclick="window.closeRowMenus();window.cloneProf(${p.id})">Nhân bản Profile</button>
-    <button type="button" class="danger" onclick="window.closeRowMenus();window.delProf(${p.id})">Xóa Profile</button>
+    <div class="action-menu-head">#${p.id} • ${safeName}</div>
+    ${
+      isRun
+        ? `<button type="button" onclick="window.closeRowMenus();window.closeProf(${p.id})">⏹ Đóng trình duyệt</button>`
+        : `<button type="button" onclick="window.closeRowMenus();window.openProf(${p.id})">▶ Mở trình duyệt</button>`
+    }
+    <button type="button" onclick="window.openAssignProxyModal([${p.id}], 'Gán Proxy — #${p.id} ${safeName}')">🌐 Gán Proxy...</button>
+    <button type="button" onclick="window.closeRowMenus();window.editProf(${p.id})">✏️ Sửa thông tin &amp; Vân tay</button>
+    <button type="button" onclick="window.closeRowMenus();window.openCookies(${p.id}, '${safeName}')">🍪 Quản lý Cookies (${p.cookies_count || 0})</button>
+    <button type="button" onclick="window.closeRowMenus();window.checkProfLogin(${p.id})">🔍 Kiểm tra login Gmail</button>
+    <div class="action-menu-sep"></div>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_phone', '⚠ Cần SĐT')">⚠ Gắn Cần SĐT</button>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'need_device', '📱 Duyệt thiết bị')">📱 Gắn Duyệt thiết bị</button>
+    <button type="button" onclick="window.markSingleStatus(${p.id}, 'dead_account', '✖ Lỗi / Chết')">✖ Gắn Lỗi / Chết</button>
+    <div class="action-menu-sep"></div>
+    <button type="button" onclick="window.closeRowMenus();window.cloneProf(${p.id})">📋 Nhân bản Profile</button>
+    <button type="button" class="danger" onclick="window.closeRowMenus();window.delProf(${p.id})">🗑 Xóa Profile</button>
   `;
-  el.hidden = false;
-  const rect = ev.currentTarget.getBoundingClientRect();
-  const menuRect = el.getBoundingClientRect();
-  const menuW = Math.max(204, menuRect.width || 204);
-  const menuH = Math.max(240, menuRect.height || 260);
-  const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.right - menuW));
-  const top = rect.bottom + menuH + 8 > window.innerHeight ? Math.max(10, rect.top - menuH - 6) : rect.bottom + 6;
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
+  positionFloatingMenu(el, ev.clientX, ev.clientY);
+};
+
+window.toggleRowMenu = (ev, id) => {
+  window.openRowContextMenu(ev, id);
 };
 window.addEventListener('scroll', () => window.closeRowMenus(), true);
 document.addEventListener('click', () => window.closeRowMenus());
