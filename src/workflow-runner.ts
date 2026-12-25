@@ -12,6 +12,7 @@ import {
   type WorkflowRow,
 } from './db.js';
 import { closeProfile, openProfile } from './browser-manager.js';
+import { setProfileLoginStatus, type LoginHealthStatus } from './cookie-health.js';
 import { generateTotpCode } from './totp.js';
 
 export type VisualStep =
@@ -173,6 +174,7 @@ export async function runWorkflowOnProfile(
           login_status: String(profRow.login_status || 'unknown'),
           fingerprint: session.fingerprint,
           getTotp: (secret?: string) => generateTotpCode(secret || String(profRow.totp_secret || '')),
+          markStatus: (st: LoginHealthStatus) => setProfileLoginStatus(profile.id, st),
         },
         options?.params || {},
         log,
@@ -191,6 +193,9 @@ export async function runWorkflowOnProfile(
     const errMsg = err?.message || String(err);
     const durationMs = Date.now() - startedAt;
     log(`❌ Lỗi: ${errMsg}`);
+    if (/Cần SĐT|NEED_PHONE|số điện thoại/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'need_phone');
+    }
     finishWorkflowRun(runRow.id, currentBatch.abortRequested ? 'stopped' : 'failed', logs.join('\n'), { error: errMsg }, durationMs);
     if (options?.closeAfter !== false) {
       await closeProfile(profile.id).catch(() => {});

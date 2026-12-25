@@ -144,12 +144,15 @@ function renderProfiles() {
   const tbody = $('profilesTbody');
   const loggedInTotal = state.profiles.filter((p) => p.login_status === 'logged_in').length;
   const needLoginTotal = state.profiles.filter((p) => p.login_status === 'need_login').length;
+  const needPhoneTotal = state.profiles.filter((p) => p.login_status === 'need_phone').length;
   if ($('kpiLoggedIn')) $('kpiLoggedIn').textContent = loggedInTotal;
   if ($('kpiNeedLogin')) $('kpiNeedLogin').textContent = needLoginTotal;
+  if ($('kpiNeedPhone')) $('kpiNeedPhone').textContent = needPhoneTotal;
 
   let rows = state.profiles;
   if (activeLoginFilter === 'logged_in') rows = rows.filter((p) => p.login_status === 'logged_in');
   else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
+  else if (activeLoginFilter === 'need_phone') rows = rows.filter((p) => p.login_status === 'need_phone');
   else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
 
   if (rows.length === 0) {
@@ -169,6 +172,8 @@ function renderProfiles() {
       const loginPill =
         p.login_status === 'logged_in'
           ? `<button type="button" class="tag-pill st-running" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Đã login${ago ? ` • ${ago}` : ''}</button>`
+          : p.login_status === 'need_phone'
+          ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#ef444422;color:#dc2626;border:1px solid #ef444466;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu xác minh hoặc thêm SĐT khôi phục — mở tay hoặc tách nhóm xử lý">⚠ Cần SĐT${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_login'
           ? `<button type="button" class="tag-pill st-unknown" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Cần login${ago ? ` • ${ago}` : ''}</button>`
           : `<button type="button" class="tag-pill st-stopped" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">Chưa check</button>`;
@@ -1448,10 +1453,13 @@ if ($('btnBatchAutoLogin')) {
     if (selIds.length === 0) return toast('Hãy tích chọn các profile cần Auto Login trước', true);
     let pendingIds = selIds.filter((id) => {
       const p = state.profiles.find((x) => x.id === id);
-      return p && p.login_status !== 'logged_in';
+      if (!p || p.login_status === 'logged_in') return false;
+      // Skip already-flagged 'need_phone' profiles unless user explicitly filtered to 'need_phone'
+      if (p.login_status === 'need_phone' && activeLoginFilter !== 'need_phone') return false;
+      return true;
     });
     if (pendingIds.length === 0) {
-      return toast('Tất cả profile đang chọn đều đã đăng nhập sẵn rồi!');
+      return toast('Không còn profile nào ở trạng thái Cần login (các profile Đã login hoặc Cần SĐT đã được tách riêng)!');
     }
     const threads = Math.max(1, Number($('bulkAutoLoginThreads')?.value || 1));
     const limit = Math.max(0, Number($('bulkAutoLoginLimit')?.value || 0));

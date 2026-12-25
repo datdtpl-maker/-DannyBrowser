@@ -518,7 +518,7 @@ for (let step = 0; step < 8; step++) {
     continue;
   }
 
-  // Challenge selection -> click "Confirm your recovery email" (EN/VI) if available
+  // Challenge selection -> click "Confirm your recovery email" (EN/VI) if available, otherwise detect phone/SMS challenge
   if (curUrl.includes('challenge/selection')) {
     const recChoice = page.locator(
       '[data-challengetype="12"], div[role="link"]:has-text("Confirm your recovery email"), li:has-text("Confirm your recovery email"), div[role="link"]:has-text("Xác nhận email khôi phục"), li:has-text("Xác nhận email khôi phục")'
@@ -529,7 +529,17 @@ for (let step = 0; step < 8; step++) {
       await sleep(3000);
       continue;
     }
-    throw new Error('Cần xác minh thủ công (SMS/Thiết bị/Mã mail khôi phục)');
+    if (
+      txt.includes('phone') ||
+      txt.includes('sms') ||
+      txt.includes('verification code') ||
+      txt.includes('số điện thoại') ||
+      txt.includes('điện thoại')
+    ) {
+      if (profile.markStatus) profile.markStatus('need_phone');
+      throw new Error('Cần SĐT: Google yêu cầu xác minh bằng số điện thoại khôi phục');
+    }
+    throw new Error('Cần xác minh thủ công (Thiết bị / Mã mail khôi phục)');
   }
 
   // Confirm recovery email input
@@ -545,19 +555,7 @@ for (let step = 0; step < 8; step++) {
     continue;
   }
 
-  // Phone verification / Device prompt / One-time code sent to email
-  if (
-    curUrl.includes('challenge/iap') ||
-    curUrl.includes('challenge/ipp') ||
-    curUrl.includes('challenge/dp') ||
-    curUrl.includes('challenge/ootp') ||
-    curUrl.includes('challenge/az') ||
-    curUrl.includes('idvreenable')
-  ) {
-    throw new Error('Cần xác minh thủ công: SĐT / Thiết bị / Mã xác thực');
-  }
-
-  // Standard post-login prompts (Passkey, Recovery info, Chrome sync, Terms — EN & VI)
+  // Check optional dismiss/skip buttons BEFORE flagging mandatory phone prompt (Google sometimes offers optional "Add phone number" with a Skip/Not now button)
   const dismissBtn = page.locator(
     'button:has-text("Not now"), button:has-text("Để sau"), button:has-text("Không phải bây giờ"), button:has-text("Skip"), button:has-text("Bỏ qua"), button:has-text("Confirm"), button:has-text("Xác nhận"), button:has-text("Continue"), button:has-text("Tiếp tục"), button:has-text("I understand"), button:has-text("Tôi hiểu"), button:has-text("Accept"), button:has-text("Save"), button:has-text("Lưu"), input[name="confirm"], a:has-text("Not now")'
   ).first();
@@ -566,6 +564,32 @@ for (let step = 0; step < 8; step++) {
     await dismissBtn.click().catch(() => {});
     await sleep(3000);
     continue;
+  }
+
+  // Mandatory Phone / Recovery Phone / Add Phone Number prompt (no Skip/Not now available)
+  const phoneInputVisible = await page.locator('input[type="tel"], #phoneNumberId, input[name="phoneNumber"]').first().isVisible({ timeout: 800 }).catch(() => false);
+  const isPhonePrompt =
+    phoneInputVisible ||
+    curUrl.includes('challenge/iap') ||
+    curUrl.includes('challenge/ipp') ||
+    curUrl.includes('idvreenable') ||
+    curUrl.includes('speedbump/idv') ||
+    txt.includes('enter a phone number') ||
+    txt.includes('verify your phone') ||
+    txt.includes('add a phone number') ||
+    txt.includes('get a verification code') ||
+    txt.includes('nhập số điện thoại') ||
+    txt.includes('xác minh số điện thoại') ||
+    txt.includes('thêm số điện thoại') ||
+    txt.includes('số điện thoại khôi phục');
+  if (isPhonePrompt) {
+    if (profile.markStatus) profile.markStatus('need_phone');
+    throw new Error('Cần SĐT: Google yêu cầu xác minh hoặc thêm số điện thoại');
+  }
+
+  // Device prompt / One-time code sent to email
+  if (curUrl.includes('challenge/dp') || curUrl.includes('challenge/ootp') || curUrl.includes('challenge/az')) {
+    throw new Error('Cần xác minh thủ công: Thiết bị / Mã xác thực');
   }
 
   await sleep(2200);

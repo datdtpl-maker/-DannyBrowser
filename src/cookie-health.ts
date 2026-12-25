@@ -11,18 +11,45 @@ export function registerLiveCookiePuller(fn: (profileId: number) => Promise<any[
   liveCookiePuller = fn;
 }
 
+export type LoginHealthStatus = 'logged_in' | 'need_login' | 'need_phone';
+
 export type CookieCheckResult = {
   profileId: number;
   profileName: string;
   email: string;
   previousStatus: string;
-  status: 'logged_in' | 'need_login';
+  status: LoginHealthStatus;
   hasAuthCookies: boolean;
   latencyMs: number;
   checkedAt: string;
   justExpired: boolean;
   error?: string;
 };
+
+export function setProfileLoginStatus(profileId: number, status: LoginHealthStatus): void {
+  const prof = getProfile(profileId) as any;
+  if (!prof) return;
+  const checkedAt = new Date().toISOString();
+  const previousStatus = String(prof.login_status || 'unknown');
+  const email =
+    String(prof.account_email || '') ||
+    String(prof.tags || '').match(/[a-zA-Z0-9._%+-]+@gmail\.com/i)?.[0]?.toLowerCase() ||
+    '';
+  getDb()
+    .prepare(`UPDATE profiles SET login_status = ?, login_checked_at = ? WHERE id = ?`)
+    .run(status, checkedAt, profileId);
+  cookieHealthEvents.emit('profile-checked', {
+    profileId,
+    profileName: prof.name,
+    email,
+    previousStatus,
+    status,
+    hasAuthCookies: false,
+    latencyMs: 0,
+    checkedAt,
+    justExpired: false,
+  } satisfies CookieCheckResult);
+}
 
 export type CookieBatchState = {
   running: boolean;
@@ -109,7 +136,9 @@ export async function checkProfileCookieLiveHttp(
   const { header, hasAuthCookies } = buildCookieHeader(cookies, 'www.google.com');
   const checkedAt = new Date().toISOString();
 
-  let status: 'logged_in' | 'need_login' = 'need_login';
+  // Preserve 'need_phone' warning until the account actually logs in successfully!
+  const fallbackUnauthed: LoginHealthStatus = previousStatus === 'need_phone' ? 'need_phone' : 'need_login';
+  let status: LoginHealthStatus = fallbackUnauthed;
   let detectedEmail = existingEmail;
   let errorMsg = '';
 
@@ -130,18 +159,18 @@ export async function checkProfileCookieLiveHttp(
       const html = await res.text();
       if (res.status === 429 || res.url.includes('/sorry/')) {
         errorMsg = `HTTP ${res.status} rate-limited`;
-        status = previousStatus === 'logged_in' ? 'logged_in' : 'need_login';
+        status = previousStatus === 'logged_in' ? 'logged_in' : fallbackUnauthed;
       } else if (html.includes('SignOutOptions')) {
         status = 'logged_in';
         const m = html.match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
         if (m && !detectedEmail) detectedEmail = m[0].toLowerCase();
       } else {
-        status = 'need_login';
+        status = fallbackUnauthed;
       }
     } catch (err: any) {
       errorMsg = err?.message || String(err);
       // On network timeout, keep previous status rather than false-flagging expired
-      status = previousStatus === 'logged_in' ? 'logged_in' : 'need_login';
+      status = previousStatus === 'logged_in' ? 'logged_in' : fallbackUnauthed;
     }
   }
 
