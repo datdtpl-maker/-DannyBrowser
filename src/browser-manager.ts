@@ -475,7 +475,7 @@ export async function openProfile(
 
     const isHidden = mode === 'hidden';
     const disabledFeatures = isHidden
-      ? 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints,IsolateOrigins,site-per-process,Translate'
+      ? 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints,IsolateOrigins,site-per-process,StrictOriginIsolation,OriginAgentClusterDefaultEnabled,Translate'
       : 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints';
 
     const args = [
@@ -509,9 +509,10 @@ export async function openProfile(
       '--mute-audio',
       ...(isHidden
         ? [
+            '--disable-site-isolation-trials',
             '--process-per-site',
             '--renderer-process-limit=1',
-            '--js-flags=--max-old-space-size=192',
+            '--js-flags=--max-old-space-size=160',
             '--disk-cache-size=20971520',
             '--media-cache-size=10485760',
             '--disable-dev-shm-usage',
@@ -554,6 +555,21 @@ export async function openProfile(
       const context = browser.contexts()[0] || (await browser.newContext());
       const stealthScript = buildStealthInitScript(fp);
       await context.addInitScript(stealthScript).catch(() => {});
+
+      // In hidden 10-thread pump mode, abort heavy third-party ad/video iframes on warmup news sites
+      // (NEVER touches google.com, GA4/GTM, khaihoanderma.com, or khaihoanpharma.com!) -> cuts ~70% Chrome renderer RAM!
+      if (isHidden) {
+        const AD_BLOAT_RE = /(googlesyndication\.com|doubleclick\.net|adservice\.google\.|adnxs\.com|criteo\.(com|net)|mgid\.com|taboola\.com|outbrain\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|admicro\.vn|eclick\.vn|ants\.vn|yomedia\.vn|smartadserver\.com|amazon-adsystem\.com)/i;
+        await context
+          .route('**/*', (route) => {
+            const url = route.request().url();
+            if (AD_BLOAT_RE.test(url)) return route.abort();
+            const rtype = route.request().resourceType();
+            if (rtype === 'media' && !/khaihoan(derma|pharma)\.com/i.test(url)) return route.abort();
+            return route.continue();
+          })
+          .catch(() => {});
+      }
 
       const page = context.pages()[0] || (await context.newPage());
       await applyCdpOverrides(page, fp, mode);
