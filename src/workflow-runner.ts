@@ -193,7 +193,9 @@ export async function runWorkflowOnProfile(
     const errMsg = err?.message || String(err);
     const durationMs = Date.now() - startedAt;
     log(`❌ Lỗi: ${errMsg}`);
-    if (/Cần SĐT|NEED_PHONE|số điện thoại/i.test(errMsg)) {
+    if (/Duyệt thiết bị|NEED_DEVICE|challenge\/dp|challenge\/az/i.test(errMsg)) {
+      setProfileLoginStatus(profile.id, 'need_device');
+    } else if (/Cần SĐT|NEED_PHONE|số điện thoại/i.test(errMsg)) {
       setProfileLoginStatus(profile.id, 'need_phone');
     }
     finishWorkflowRun(runRow.id, currentBatch.abortRequested ? 'stopped' : 'failed', logs.join('\n'), { error: errMsg }, durationMs);

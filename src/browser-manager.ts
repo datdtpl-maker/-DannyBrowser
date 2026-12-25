@@ -520,9 +520,11 @@ export async function openProfile(
         p.on('framenavigated', (frame) => {
           if (frame !== p.mainFrame()) return;
           const u = frame.url();
-          // Instant detection when manual login hits Google phone verification (challenge/iap, challenge/ipp, idvreenable, speedbump/idv)
+          // Instant detection when manual login hits Google phone verification OR device approval prompt
           if (/accounts\.google\.com\/.*(challenge\/iap|challenge\/ipp|idvreenable|speedbump\/idv)/i.test(u)) {
             setProfileLoginStatus(profile.id, 'need_phone');
+          } else if (/accounts\.google\.com\/.*(challenge\/dp|challenge\/az)/i.test(u)) {
+            setProfileLoginStatus(profile.id, 'need_device');
           } else if (/^https:\/\/accounts\.google\.com\//i.test(u)) {
             // Also check after 1.5s if page renders a mandatory phone input (without Skip/Not now)
             setTimeout(() => {

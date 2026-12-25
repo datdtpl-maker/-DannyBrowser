@@ -528,7 +528,7 @@ for (let step = 0; step < 8; step++) {
     continue;
   }
 
-  // Challenge selection -> click "Confirm your recovery email" (EN/VI) if available, otherwise detect phone/SMS challenge
+  // Challenge selection -> click "Confirm your recovery email" (EN/VI) if available, otherwise accurately distinguish Device Approval vs SMS Phone
   if (curUrl.includes('challenge/selection')) {
     const recChoice = page.locator(
       '[data-challengetype="12"], div[role="link"]:has-text("Confirm your recovery email"), li:has-text("Confirm your recovery email"), div[role="link"]:has-text("Xác nhận email khôi phục"), li:has-text("Xác nhận email khôi phục")'
@@ -539,17 +539,33 @@ for (let step = 0; step < 8; step++) {
       await sleep(3000);
       continue;
     }
-    if (
-      txt.includes('phone') ||
-      txt.includes('sms') ||
-      txt.includes('verification code') ||
-      txt.includes('số điện thoại') ||
-      txt.includes('điện thoại')
-    ) {
+    const hasDeviceOpt =
+      triedAnotherWay ||
+      txt.includes('tap yes on your phone') ||
+      txt.includes('open the gmail app') ||
+      txt.includes('check your') ||
+      txt.includes('chạm vào có trên') ||
+      txt.includes('phê duyệt trên thiết bị');
+    const hasSmsOpt =
+      txt.includes('get a verification code') ||
+      txt.includes('text message') ||
+      txt.includes('enter a phone number') ||
+      txt.includes('nhận mã xác minh qua') ||
+      txt.includes('tin nhắn văn bản') ||
+      txt.includes('nhập số điện thoại');
+    if (hasDeviceOpt && !hasSmsOpt) {
+      if (profile.markStatus) profile.markStatus('need_device');
+      throw new Error('Duyệt thiết bị: Google yêu cầu phê duyệt đăng nhập ở thiết bị khác');
+    }
+    if (hasSmsOpt) {
       if (profile.markStatus) profile.markStatus('need_phone');
       throw new Error('Cần SĐT: Google yêu cầu xác minh bằng số điện thoại khôi phục');
     }
-    throw new Error('Cần xác minh thủ công (Thiết bị / Mã mail khôi phục)');
+    if (hasDeviceOpt) {
+      if (profile.markStatus) profile.markStatus('need_device');
+      throw new Error('Duyệt thiết bị: Google yêu cầu phê duyệt đăng nhập ở thiết bị khác');
+    }
+    throw new Error('Cần xác minh thủ công (Mã mail khôi phục / Khác)');
   }
 
   // Confirm recovery email input
@@ -611,7 +627,11 @@ for (let step = 0; step < 8; step++) {
         continue;
       }
     }
-    throw new Error('Cần xác minh thủ công: Thiết bị / Mã xác thực (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
+    if (curUrl.includes('challenge/dp') || curUrl.includes('challenge/az')) {
+      if (profile.markStatus) profile.markStatus('need_device');
+      throw new Error('Duyệt thiết bị: Google yêu cầu phê duyệt đăng nhập ở thiết bị khác (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
+    }
+    throw new Error('Cần xác minh thủ công: Mã xác thực (' + curUrl.split('?')[0].split('/').slice(-2).join('/') + ')');
   }
 
   await sleep(2200);

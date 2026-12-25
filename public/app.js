@@ -130,6 +130,7 @@ function getVisibleProfiles() {
   if (activeLoginFilter === 'logged_in') rows = rows.filter((p) => p.login_status === 'logged_in');
   else if (activeLoginFilter === 'need_login') rows = rows.filter((p) => p.login_status === 'need_login');
   else if (activeLoginFilter === 'need_phone') rows = rows.filter((p) => p.login_status === 'need_phone');
+  else if (activeLoginFilter === 'need_device') rows = rows.filter((p) => p.login_status === 'need_device');
   else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
   return rows;
 }
@@ -168,6 +169,7 @@ function renderProfiles() {
   const loggedInTotal = state.profiles.filter((p) => p.login_status === 'logged_in').length;
   const needLoginTotal = state.profiles.filter((p) => p.login_status === 'need_login').length;
   const needPhoneTotal = state.profiles.filter((p) => p.login_status === 'need_phone').length;
+  const needDeviceTotal = state.profiles.filter((p) => p.login_status === 'need_device').length;
   const runningTotal = state.profiles.filter((p) => p.status === 'running').length;
   const hasGroupOrSearch = Boolean($('profileGroupFilter')?.value || $('profileSearch')?.value.trim());
 
@@ -180,6 +182,7 @@ function renderProfiles() {
   if ($('kpiLoggedIn')) $('kpiLoggedIn').textContent = loggedInTotal;
   if ($('kpiNeedLogin')) $('kpiNeedLogin').textContent = needLoginTotal;
   if ($('kpiNeedPhone')) $('kpiNeedPhone').textContent = needPhoneTotal;
+  if ($('kpiNeedDevice')) $('kpiNeedDevice').textContent = needDeviceTotal;
   if ($('kpiRunning')) $('kpiRunning').textContent = runningTotal;
 
   // Show exact live counts on every status filter chip so numbers always add up 100%
@@ -188,6 +191,7 @@ function renderProfiles() {
     logged_in: `Đã login (${loggedInTotal})`,
     need_login: `Cần login (${needLoginTotal})`,
     need_phone: `Cần SĐT (${needPhoneTotal})`,
+    need_device: `Duyệt thiết bị (${needDeviceTotal})`,
     running: `Đang mở (${runningTotal})`,
   };
   document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
@@ -216,6 +220,8 @@ function renderProfiles() {
           ? `<button type="button" class="tag-pill st-running" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Đã login${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_phone'
           ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#ef444422;color:#dc2626;border:1px solid #ef444466;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu xác minh hoặc thêm SĐT khôi phục — mở tay hoặc tách nhóm xử lý">⚠ Cần SĐT${ago ? ` • ${ago}` : ''}</button>`
+          : p.login_status === 'need_device'
+          ? `<button type="button" class="tag-pill" style="cursor:pointer;background:#8b5cf622;color:#7c3aed;border:1px solid #8b5cf666;font-weight:700" onclick="window.checkProfLogin(${p.id})" title="Google yêu cầu phê duyệt đăng nhập ở thiết bị khác (chạm Có trên điện thoại/trình duyệt cũ)">📱 Duyệt thiết bị${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_login'
           ? `<button type="button" class="tag-pill st-unknown" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Cần login${ago ? ` • ${ago}` : ''}</button>`
           : `<button type="button" class="tag-pill st-stopped" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">Chưa check</button>`;
@@ -1475,8 +1481,9 @@ if ($('btnCheckAllCookiesLive')) {
         body: JSON.stringify({ profileIds: targetIds.length > 0 ? targetIds : undefined, notifyTelegram: true }),
       });
       const needPhone = typeof r.needPhoneCount === 'number' ? r.needPhoneCount : 0;
-      const needLogin = typeof r.needLoginCount === 'number' ? r.needLoginCount : Math.max(0, (r.expiredCount || 0) - needPhone);
-      toast(`Check Live xong ${scopeLabel} (${(r.elapsedMs / 1000).toFixed(1)}s): ${r.liveCount} Đã login • ${needLogin} Cần login • ${needPhone} Cần SĐT`);
+      const needDevice = typeof r.needDeviceCount === 'number' ? r.needDeviceCount : 0;
+      const needLogin = typeof r.needLoginCount === 'number' ? r.needLoginCount : Math.max(0, (r.expiredCount || 0) - needPhone - needDevice);
+      toast(`Check Live xong ${scopeLabel} (${(r.elapsedMs / 1000).toFixed(1)}s): ${r.liveCount} Đã login • ${needLogin} Cần login • ${needPhone} Cần SĐT • ${needDevice} Duyệt thiết bị`);
       await loadProfiles();
     } catch (err) {
       toast('Lỗi check live cookie: ' + err.message, true);
@@ -1501,12 +1508,13 @@ if ($('btnBatchAutoLogin')) {
     let pendingIds = selIds.filter((id) => {
       const p = state.profiles.find((x) => x.id === id);
       if (!p || p.login_status === 'logged_in') return false;
-      // Skip already-flagged 'need_phone' profiles unless user explicitly filtered to 'need_phone'
+      // Skip already-flagged 'need_phone' / 'need_device' profiles unless user explicitly filtered to that chip
       if (p.login_status === 'need_phone' && activeLoginFilter !== 'need_phone') return false;
+      if (p.login_status === 'need_device' && activeLoginFilter !== 'need_device') return false;
       return true;
     });
     if (pendingIds.length === 0) {
-      return toast('Không còn profile nào ở trạng thái Cần login (các profile Đã login hoặc Cần SĐT đã được tách riêng)!');
+      return toast('Không còn profile nào ở trạng thái Cần login (các profile Đã login, Cần SĐT hoặc Duyệt thiết bị đã được tách riêng)!');
     }
     const threads = Math.max(1, Number($('bulkAutoLoginThreads')?.value || 1));
     const limit = Math.max(0, Number($('bulkAutoLoginLimit')?.value || 0));

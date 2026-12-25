@@ -11,7 +11,7 @@ export function registerLiveCookiePuller(fn: (profileId: number) => Promise<any[
   liveCookiePuller = fn;
 }
 
-export type LoginHealthStatus = 'logged_in' | 'need_login' | 'need_phone';
+export type LoginHealthStatus = 'logged_in' | 'need_login' | 'need_phone' | 'need_device';
 
 export type CookieCheckResult = {
   profileId: number;
@@ -136,8 +136,13 @@ export async function checkProfileCookieLiveHttp(
   const { header, hasAuthCookies } = buildCookieHeader(cookies, 'www.google.com');
   const checkedAt = new Date().toISOString();
 
-  // Preserve 'need_phone' warning until the account actually logs in successfully!
-  const fallbackUnauthed: LoginHealthStatus = previousStatus === 'need_phone' ? 'need_phone' : 'need_login';
+  // Preserve 'need_phone' / 'need_device' warning until the account actually logs in successfully!
+  const fallbackUnauthed: LoginHealthStatus =
+    previousStatus === 'need_phone'
+      ? 'need_phone'
+      : previousStatus === 'need_device'
+      ? 'need_device'
+      : 'need_login';
   let status: LoginHealthStatus = fallbackUnauthed;
   let detectedEmail = existingEmail;
   let errorMsg = '';
@@ -223,6 +228,7 @@ export async function checkAllProfilesLiveHttp(options?: {
   expiredCount: number;
   needLoginCount: number;
   needPhoneCount: number;
+  needDeviceCount: number;
   justExpired: CookieCheckResult[];
   elapsedMs: number;
   results: CookieCheckResult[];
@@ -235,6 +241,7 @@ export async function checkAllProfilesLiveHttp(options?: {
       expiredCount: batchState.expiredCount,
       needLoginCount: batchState.expiredCount,
       needPhoneCount: 0,
+      needDeviceCount: 0,
       justExpired: [],
       elapsedMs: 0,
       results: [],
@@ -302,6 +309,7 @@ export async function checkAllProfilesLiveHttp(options?: {
     expiredCount: batchState.expiredCount,
     needLoginCount: results.filter((r) => r.status === 'need_login').length,
     needPhoneCount: results.filter((r) => r.status === 'need_phone').length,
+    needDeviceCount: results.filter((r) => r.status === 'need_device').length,
     justExpired,
     elapsedMs: Date.now() - startedAt,
     results: results.sort((a, b) => a.profileId - b.profileId),
