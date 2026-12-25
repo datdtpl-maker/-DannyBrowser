@@ -199,12 +199,22 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
   const importedSummary: MigrationReport['profiles'] = [];
   const copyQueue: Array<{ id: number; srcFolder: string; dstFolder: string; entry: MigrationReport['profiles'][number] }> = [];
 
+  // Ensure "omni" group exists for newly imported Omnilogin profiles
+  if (!groupIdMap.has('omni')) {
+    const res = db
+      .prepare(`INSERT INTO groups (name, color, description, created_at) VALUES (?, ?, ?, ?)`)
+      .run('omni', '#2563eb', 'Profile đồng bộ từ Omnilogin', now);
+    groupIdMap.set('omni', Number(res.lastInsertRowid));
+    groupsImported++;
+  }
+  const omniDefaultGroupId = groupIdMap.get('omni') ?? null;
+
   for (const op of omniProfiles) {
     const id = Number(op.id);
     const name = String(op.name || `Profile ${id}`).trim();
     const os = mapOmniOs(op.fingerprint?.operating_system);
-    const groupName = String(op.group?.name || 'Default group').trim();
-    const groupId = groupIdMap.get(groupName.toLowerCase()) ?? null;
+    const groupName = String(op.group?.name || 'omni').trim();
+    const groupId = groupName.toLowerCase() === 'default group' ? omniDefaultGroupId : (groupIdMap.get(groupName.toLowerCase()) ?? omniDefaultGroupId);
     const proxyId = ensureProxy(op.proxy);
     const tags = Array.isArray(op.tags) ? op.tags.join(', ') : String(op.tags || '');
     const notes = String(op.account?.notes || (tags ? `Omni Tags: ${tags}` : 'Backup 1:1 từ Omnilogin'));
@@ -222,11 +232,13 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
       clientRectsNoise: true,
     });
 
-    const existing = db.prepare(`SELECT id FROM profiles WHERE id = ?`).get(id) as { id: number } | undefined;
+    const existing = db.prepare(`SELECT id, group_id FROM profiles WHERE id = ?`).get(id) as { id: number; group_id: number | null } | undefined;
     if (existing) {
+      // Preserve Danny's assigned group_id in DannyBrowser (never overwrite back to Default group!)
+      const keepGroupId = existing.group_id ?? groupId;
       db.prepare(
-        `UPDATE profiles SET name = ?, group_id = ?, proxy_id = ?, os = ?, notes = ?, tags = ?, startup_url = ?, fingerprint_json = ? WHERE id = ?`,
-      ).run(name, groupId, proxyId, os, notes, tags, startupUrl, JSON.stringify(fp), id);
+        `UPDATE profiles SET name = ?, group_id = ?, proxy_id = ?, os = ?, notes = ?, tags = ?, startup_url = ? WHERE id = ?`,
+      ).run(name, keepGroupId, proxyId, os, notes, tags, startupUrl, id);
     } else {
       db.prepare(
         `INSERT INTO profiles (id, name, group_id, proxy_id, os, notes, tags, startup_url, fingerprint_json, cookies_json, status, created_at)

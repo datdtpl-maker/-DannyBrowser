@@ -18,10 +18,10 @@ const state = {
 function toast(msg, isErr = false) {
   const el = $('toast');
   el.textContent = msg;
-  el.style.background = isErr ? '#dc2626' : '#0f172a';
+  el.className = isErr ? 'toast toast-err' : 'toast';
   el.hidden = false;
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  window.__toastTimer = setTimeout(() => { el.hidden = true; }, 3400);
 }
 
 async function api(path, opts = {}) {
@@ -542,17 +542,17 @@ $('btnCloseAll').onclick = async () => {
 $('btnBackupOmni').onclick = async () => {
   const btn = $('btnBackupOmni');
   btn.disabled = true;
-  btn.textContent = 'Đang backup 1:1 từ Omnilogin...';
+  btn.textContent = 'Đang đồng bộ...';
   try {
-    toast('Đang sao lưu toàn bộ 30 profile, proxy & dữ liệu Chrome từ Omnilogin...');
-    const rep = await api('/api/migrate/omnilogin', { method: 'POST', body: JSON.stringify({ copyUserData: true }) });
-    toast(`Backup 1:1 xong: ${rep.profilesImported} profile • ${rep.userDataCopied} thư mục Chrome User-Data!`);
+    toast('Đang đồng bộ an toàn từ Omnilogin (giữ nguyên nhóm & phiên hiện có)...');
+    const rep = await api('/api/omni-link/sync', { method: 'POST', body: JSON.stringify({ forceCookies: false }) });
+    toast(rep.summary || 'Đã đồng bộ Omni hoàn tất!', !rep.ok);
     await refreshAll();
   } catch (err) {
-    toast('Lỗi backup Omnilogin: ' + err.message, true);
+    toast('Lỗi đồng bộ Omnilogin: ' + err.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = '🔄 Backup 1:1 từ Omnilogin';
+    btn.textContent = 'Đồng bộ Omni';
   }
 };
 
@@ -920,12 +920,10 @@ function connectSse() {
       const pill = $('batchProgressPill');
       if (b.active) {
         pill.textContent = `Đang chạy: ${b.completed}/${b.total} (${b.succeeded} OK, ${b.failed} lỗi)`;
-        pill.style.background = '#dcfce7';
-        pill.style.color = '#166534';
+        pill.className = 'tag-pill st-running';
       } else if (b.total > 0) {
         pill.textContent = `Xong: ${b.succeeded}/${b.total} thành công`;
-        pill.style.background = '#e2e8f0';
-        pill.style.color = '#334155';
+        pill.className = 'tag-pill st-stopped';
         refreshAll();
         loadRuns();
       }
@@ -938,7 +936,7 @@ function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('db_theme', theme);
   const btn = $('btnToggleTheme');
-  if (btn) btn.textContent = theme === 'dark' ? 'Giao diện Sáng' : 'Giao diện Tối';
+  if (btn) btn.textContent = theme === 'dark' ? 'Kính Sáng' : 'Kính Tối';
 }
 applyTheme(localStorage.getItem('db_theme') || 'dark');
 if ($('btnToggleTheme')) {
@@ -1285,8 +1283,18 @@ window.toggleRowMenu = (ev, id) => {
   if (!el) return;
   const willOpen = el.hidden;
   window.closeRowMenus();
-  el.hidden = !willOpen;
+  if (willOpen) {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    el.hidden = false;
+    const menuW = 196;
+    const menuH = 195;
+    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, rect.right - menuW));
+    const top = rect.bottom + menuH > window.innerHeight ? Math.max(10, rect.top - menuH - 6) : rect.bottom + 6;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
 };
+window.addEventListener('scroll', () => window.closeRowMenus(), true);
 document.addEventListener('click', () => window.closeRowMenus());
 
 window.selectGroupChip = (gid) => {
@@ -1418,7 +1426,8 @@ window.delGroupConfirm = async (id, name) => {
 
 connectSse();
 refreshAll();
+loadTelegramStatus();
 loadKernelsAndOmni(false);
 loadExtensions();
 loadTotp();
-setInterval(() => refreshAll(), 10000);
+setInterval(() => { refreshAll(); loadTelegramStatus(); }, 10000);
