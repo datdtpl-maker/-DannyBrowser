@@ -74,6 +74,13 @@ import { getOmniLiveLinkStatus, runOmniIncrementalSync, startOmniLiveSyncLoop } 
 import { addExtension, deleteExtension, listExtensions, updateExtension } from './extensions.js';
 import { generateTotpCode, normalizeTotpSecret } from './totp.js';
 import { getLiveMonitorSnapshot } from './live-monitor.js';
+import {
+  checkAllProfilesLiveHttp,
+  checkProfileCookieLiveHttp,
+  cookieHealthEvents,
+  getCookieHealthStatus,
+  startRealtimeCookieMonitorLoop,
+} from './cookie-health.js';
 
 const PORT = Number(process.env.DANNY_BROWSER_PORT || 45454);
 const HOST = process.env.DANNY_BROWSER_HOST || '127.0.0.1';
@@ -206,15 +213,22 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       'Access-Control-Allow-Origin': '*',
     });
     res.write(`event: batch\ndata: ${JSON.stringify(getBatchState())}\n\n`);
+    res.write(`event: cookie-batch\ndata: ${JSON.stringify(getCookieHealthStatus())}\n\n`);
     const onLog = (evt: unknown) => res.write(`event: log\ndata: ${JSON.stringify(evt)}\n\n`);
     const onBatch = (st: unknown) => res.write(`event: batch\ndata: ${JSON.stringify(st)}\n\n`);
+    const onCk = (evt: unknown) => res.write(`event: cookie-health\ndata: ${JSON.stringify(evt)}\n\n`);
+    const onCkBatch = (st: unknown) => res.write(`event: cookie-batch\ndata: ${JSON.stringify(st)}\n\n`);
     runnerEvents.on('log', onLog);
     runnerEvents.on('batch', onBatch);
+    cookieHealthEvents.on('profile-checked', onCk);
+    cookieHealthEvents.on('batch-progress', onCkBatch);
     const keepAlive = setInterval(() => res.write(': ping\n\n'), 15000);
     req.on('close', () => {
       clearInterval(keepAlive);
       runnerEvents.off('log', onLog);
       runnerEvents.off('batch', onBatch);
+      cookieHealthEvents.off('profile-checked', onCk);
+      cookieHealthEvents.off('batch-progress', onCkBatch);
     });
     return;
   }
@@ -801,6 +815,32 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return sendJson(res, 200, await getLiveMonitorSnapshot(shots));
   }
 
+  // --- Realtime Zero-Browser Cookie Health Checker ---
+  if (path === '/api/cookies-health/status' && method === 'GET') {
+    return sendJson(res, 200, getCookieHealthStatus());
+  }
+  if (path === '/api/cookies-health/check-all' && method === 'POST') {
+    const b = await readJson<{ profileIds?: number[]; notifyTelegram?: boolean }>();
+    return sendJson(
+      res,
+      200,
+      await checkAllProfilesLiveHttp({
+        profileIds: Array.isArray(b.profileIds) ? b.profileIds.map(Number) : undefined,
+        notifyTelegram: b.notifyTelegram !== false,
+      }),
+    );
+  }
+  const ckSingleMatch = path.match(/^\/api\/cookies-health\/check\/(\d+)$/);
+  if (ckSingleMatch && method === 'POST') {
+    return sendJson(res, 200, await checkProfileCookieLiveHttp(Number(ckSingleMatch[1])));
+  }
+  if (path === '/api/cookies-health/config' && method === 'POST') {
+    const b = await readJson<{ autoCheckEnabled?: boolean; intervalMinutes?: number }>();
+    if (b.autoCheckEnabled !== undefined) setSetting('cookie_auto_check', b.autoCheckEnabled ? 'true' : 'false');
+    if (b.intervalMinutes !== undefined) setSetting('cookie_check_interval_min', String(Math.max(3, Number(b.intervalMinutes) || 10)));
+    return sendJson(res, 200, getCookieHealthStatus());
+  }
+
   // Static Frontend UI
   if (method === 'GET' && serveStatic(path, res)) return;
 
@@ -826,11 +866,12 @@ process.on('unhandledRejection', (reason) => {
   logServer(`unhandledRejection: ${String(reason)}`);
 });
 
-// Initialize SQLite + Scheduler + Kernel Auto-Check + Omni Live-Sync + Silent Telegram Auto-Start + HTTP Server
+// Initialize SQLite + Scheduler + Kernel Auto-Check + Omni Live-Sync + Realtime Cookie Monitor + Silent Telegram Auto-Start
 getDb();
 startSchedulerLoop();
 startKernelAutoCheckLoop();
 startOmniLiveSyncLoop();
+startRealtimeCookieMonitorLoop();
 autoStartTelegramIfConfigured();
 
 const server = http.createServer((req, res) => {

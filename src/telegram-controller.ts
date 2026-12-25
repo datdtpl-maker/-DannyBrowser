@@ -401,3 +401,19 @@ export function autoStartTelegramIfConfigured() {
     });
   }
 }
+
+export async function sendTelegramAlertIfRunning(htmlText: string): Promise<boolean> {
+  const token = activeToken || getSetting('telegram_bot_token', '').trim();
+  const chatId = tgState.chatId || Number(getSetting('telegram_chat_id', '') || readCodexEnvValue('TELEGRAM_ALLOWED_CHAT_ID') || 0);
+  if (!token || !chatId) return false;
+  try {
+    await tgApi(token, 'sendMessage', {
+      chat_id: chatId,
+      parse_mode: 'HTML',
+      text: htmlText,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

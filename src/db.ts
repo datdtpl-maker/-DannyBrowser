@@ -232,6 +232,7 @@ export function getDb(): DatabaseSync {
   for (const colSql of [
     `ALTER TABLE profiles ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN login_status TEXT NOT NULL DEFAULT 'unknown'`,
+    `ALTER TABLE profiles ADD COLUMN login_checked_at TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN account_email TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE profiles ADD COLUMN account_password TEXT NOT NULL DEFAULT ''`,
   ]) {
@@ -507,6 +508,7 @@ export function listProfiles(filter?: { groupId?: number | null; search?: string
               p.fingerprint_json, '[]' AS cookies_json, p.status, p.last_opened_at, p.created_at,
               COALESCE(p.totp_secret, '') AS totp_secret,
               COALESCE(p.login_status, 'unknown') AS login_status,
+              COALESCE(p.login_checked_at, '') AS login_checked_at,
               COALESCE(p.account_email, '') AS account_email,
               COALESCE(json_array_length(CASE WHEN json_valid(p.cookies_json) THEN p.cookies_json ELSE '[]' END), 0) AS cookies_count,
               COALESCE(g.name, 'Chưa phân nhóm') AS group_name,

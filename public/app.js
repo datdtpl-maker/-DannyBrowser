@@ -131,6 +131,15 @@ function updateBulkSelectionBar() {
   if ($('bulkSelectedCount')) $('bulkSelectedCount').textContent = cnt;
 }
 
+function formatTimeAgo(iso) {
+  if (!iso) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 45) return 'vừa xong';
+  if (sec < 3600) return `${Math.floor(sec / 60)}p trước`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}g trước`;
+  return `${Math.floor(sec / 86400)}n trước`;
+}
+
 function renderProfiles() {
   const tbody = $('profilesTbody');
   const loggedInTotal = state.profiles.filter((p) => p.login_status === 'logged_in').length;
@@ -144,7 +153,7 @@ function renderProfiles() {
   else if (activeLoginFilter === 'running') rows = rows.filter((p) => p.status === 'running');
 
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--muted)">Không có profile nào khớp bộ lọc — bấm <strong>+ Nhập danh sách Mail</strong> hoặc <strong>+ Tạo Profile mới</strong>.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--muted)">Không có profile nào khớp bộ lọc — bấm <strong>+ Nhập Mail</strong> hoặc <strong>+ Tạo Profile</strong>.</td></tr>`;
     updateBulkSelectionBar();
     return;
   }
@@ -156,12 +165,13 @@ function renderProfiles() {
       const checked = state.selectedProfileIds.has(p.id) ? 'checked' : '';
       const isRun = p.status === 'running';
       const email = p.account_email || ((p.tags || '').match(/[a-zA-Z0-9._%+-]+@gmail\.com/i)?.[0] || '');
+      const ago = formatTimeAgo(p.login_checked_at);
       const loginPill =
         p.login_status === 'logged_in'
-          ? '<span class="tag-pill st-running">● Đã login</span>'
+          ? `<button type="button" class="tag-pill st-running" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Đã login${ago ? ` • ${ago}` : ''}</button>`
           : p.login_status === 'need_login'
-          ? '<span class="tag-pill st-unknown">● Cần login</span>'
-          : '<span class="tag-pill st-stopped">Chưa check</span>';
+          ? `<button type="button" class="tag-pill st-unknown" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">● Cần login${ago ? ` • ${ago}` : ''}</button>`
+          : `<button type="button" class="tag-pill st-stopped" style="cursor:pointer" onclick="window.checkProfLogin(${p.id})" title="Bấm để check live cookie ngay (~0.3s)">Chưa check</button>`;
       const proxyShort = String(p.proxy_label || 'Direct')
         .replace(/^HTTP:\/\//i, '')
         .replace(/^SOCKS5:\/\//i, 'S5://')
@@ -929,6 +939,31 @@ function connectSse() {
       }
     } catch {}
   });
+  es.addEventListener('cookie-health', (e) => {
+    try {
+      const evt = JSON.parse(e.data);
+      const target = state.profiles.find((p) => p.id === evt.profileId);
+      if (target) {
+        target.login_status = evt.status;
+        target.login_checked_at = evt.checkedAt;
+        if (evt.email) target.account_email = evt.email;
+        renderProfiles();
+      }
+    } catch {}
+  });
+  es.addEventListener('cookie-batch', (e) => {
+    try {
+      const st = JSON.parse(e.data);
+      const btn = $('btnCheckAllCookiesLive');
+      if (btn && st.running) {
+        btn.disabled = true;
+        btn.textContent = `Check Live (${st.completed}/${st.total})...`;
+      } else if (btn && !st.running) {
+        btn.disabled = false;
+        btn.textContent = 'Check Live Cookies';
+      }
+    } catch {}
+  });
 }
 
 // --- Theme Toggle (Dark Studio default + Light mode) ---
@@ -1314,14 +1349,41 @@ document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
 
 window.checkProfLogin = async (id) => {
   try {
-    toast(`Đang kiểm tra trạng thái đăng nhập Gmail của Profile #${id}...`);
-    const r = await api(`/api/profiles/${id}/check-login`, { method: 'POST', body: '{}' });
-    toast(r.loggedIn ? `Profile #${id}: Đã đăng nhập (${r.email || r.accountLabel})` : `Profile #${id}: Cần đăng nhập lại Gmail`, !r.loggedIn);
+    toast(`Đang check live cookie Profile #${id} (không mở trình duyệt)...`);
+    const r = await api(`/api/cookies-health/check/${id}`, { method: 'POST', body: '{}' });
+    toast(
+      r.status === 'logged_in'
+        ? `Profile #${id}: LIVE — Đã login (${r.email || r.profileName}) • ${r.latencyMs}ms`
+        : `Profile #${id}: Hết hạn / Cần đăng nhập lại (${r.latencyMs}ms)`,
+      r.status !== 'logged_in',
+    );
     await loadProfiles();
   } catch (err) {
     toast(err.message, true);
   }
 };
+
+if ($('btnCheckAllCookiesLive')) {
+  $('btnCheckAllCookiesLive').onclick = async () => {
+    const btn = $('btnCheckAllCookiesLive');
+    btn.disabled = true;
+    btn.textContent = 'Đang check live...';
+    try {
+      const selIds = Array.from(state.selectedProfileIds);
+      const r = await api('/api/cookies-health/check-all', {
+        method: 'POST',
+        body: JSON.stringify({ profileIds: selIds.length > 0 ? selIds : undefined, notifyTelegram: true }),
+      });
+      toast(`Check Live xong trong ${(r.elapsedMs / 1000).toFixed(1)}s: ${r.liveCount} sống • ${r.expiredCount} cần login`);
+      await loadProfiles();
+    } catch (err) {
+      toast('Lỗi check live cookie: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Check Live Cookies';
+    }
+  };
+}
 
 if ($('btnBulkClearSel')) {
   $('btnBulkClearSel').onclick = () => {

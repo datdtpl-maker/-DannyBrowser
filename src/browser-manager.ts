@@ -22,6 +22,7 @@ import {
 } from './fingerprint.js';
 import { prepareDannyUserDataForStandardChrome } from './omni-cookie-decryptor.js';
 import { getExtensionPathsForProfile } from './extensions.js';
+import { checkProfileCookieLiveHttp } from './cookie-health.js';
 import { startLocalProxyTunnel, type RunningProxyTunnel } from './proxy-tunnel.js';
 
 export type ActiveBrowserSession = {
@@ -577,6 +578,8 @@ export async function closeProfile(profileId: number): Promise<boolean> {
   if (sess.tunnel) {
     await sess.tunnel.close().catch(() => {});
   }
+  // Instantly re-verify Google cookie status in background (~300ms) so UI flips to "Đã login" right after Danny finishes logging in
+  void checkProfileCookieLiveHttp(profileId).catch(() => {});
   return true;
 }
 
