@@ -188,19 +188,19 @@ function renderProfiles() {
   if ($('kpiDead')) $('kpiDead').textContent = deadTotal;
   if ($('kpiRunning')) $('kpiRunning').textContent = runningTotal;
 
-  // Show exact live counts on every status filter chip so numbers always add up 100%
+  // Show exact live counts with colored semantic dots on every status filter chip
   const chipLabels = {
-    '': `Tất cả (${scopeTotal})`,
-    logged_in: `Đã login (${loggedInTotal})`,
-    need_login: `Cần login (${needLoginTotal})`,
-    need_phone: `Cần SĐT (${needPhoneTotal})`,
-    need_device: `Duyệt thiết bị (${needDeviceTotal})`,
-    dead_account: `Lỗi / Chết (${deadTotal})`,
-    running: `Đang mở (${runningTotal})`,
+    '': `Toàn bộ (${scopeTotal})`,
+    logged_in: `<span class="s-dot green"></span>Đã login (${loggedInTotal})`,
+    need_login: `<span class="s-dot amber"></span>Cần login (${needLoginTotal})`,
+    need_phone: `<span class="s-dot red"></span>Cần SĐT (${needPhoneTotal})`,
+    need_device: `<span class="s-dot purple"></span>Duyệt thiết bị (${needDeviceTotal})`,
+    dead_account: `<span class="s-dot gray"></span>Lỗi / Chết (${deadTotal})`,
+    running: `<span class="s-dot blue"></span>Đang mở (${runningTotal})`,
   };
   document.querySelectorAll('#loginFilterChips .filter-chip').forEach((btn) => {
     const key = btn.dataset.login || '';
-    if (key in chipLabels) btn.textContent = chipLabels[key];
+    if (key in chipLabels) btn.innerHTML = chipLabels[key];
   });
 
   const rows = getVisibleProfiles();
@@ -292,22 +292,26 @@ function renderGroupSelectors() {
   filterSel.value = curFilter;
 
   const chips = $('groupFilterChips');
+  const crudBox = $('groupCrudBtns');
   if (chips) {
     const totalAll = state.groups.reduce((s, g) => s + Number(g.profile_count || 0), 0);
     const activeGrp = state.groups.find((g) => String(g.id) === String(curFilter));
     chips.innerHTML =
-      `<button class="filter-chip ${!curFilter ? 'active' : ''}" onclick="window.selectGroupChip('')">Tất cả (${totalAll || state.profiles.length})</button>` +
+      `<button class="group-tab ${!curFilter ? 'active' : ''}" onclick="window.selectGroupChip('')"><span class="grp-dot" style="background:#3b82f6"></span><span>Tất cả nhóm</span><span class="grp-cnt">${totalAll || state.profiles.length}</span></button>` +
       state.groups
         .map(
           (g) =>
-            `<button class="filter-chip ${String(curFilter) === String(g.id) ? 'active' : ''}" onclick="window.selectGroupChip('${g.id}')">${esc(g.name)} (${g.profile_count})</button>`,
+            `<button class="group-tab ${String(curFilter) === String(g.id) ? 'active' : ''}" onclick="window.selectGroupChip('${g.id}')"><span class="grp-dot" style="background:${esc(g.color || '#3b82f6')}"></span><span>${esc(g.name)}</span><span class="grp-cnt">${g.profile_count}</span></button>`,
         )
-        .join('') +
-      `<button class="chip-action" onclick="window.openGroupModal(null)" title="Tạo nhóm mới">+ Thêm nhóm</button>` +
-      (activeGrp
-        ? `<button class="chip-action" onclick="window.openGroupModal(${activeGrp.id})" title="Sửa tên/màu nhóm đang chọn">Sửa nhóm</button>` +
-          `<button class="chip-action danger" onclick="window.delGroupConfirm(${activeGrp.id}, '${esc(activeGrp.name)}')" title="Xóa nhóm đang chọn">Xóa nhóm</button>`
-        : '');
+        .join('');
+    if (crudBox) {
+      crudBox.innerHTML =
+        `<button class="chip-action" onclick="window.openGroupModal(null)" title="Tạo nhóm mới">+ Thêm</button>` +
+        (activeGrp
+          ? `<button class="chip-action" onclick="window.openGroupModal(${activeGrp.id})" title="Sửa tên/màu nhóm đang chọn">Sửa</button>` +
+            `<button class="chip-action danger" onclick="window.delGroupConfirm(${activeGrp.id}, '${esc(activeGrp.name)}')" title="Xóa nhóm đang chọn">Xóa</button>`
+          : '');
+    }
   }
 
   const grpOpts = `<option value="">-- Không chọn nhóm --</option>` +
