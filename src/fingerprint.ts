@@ -186,17 +186,56 @@ export function generateFingerprint(os: OsType = 'windows', overrides?: Partial<
 }
 
 /**
- * Generates self-contained JS stealth payload injected at document_start in MAIN world
- * (via BOTH MV3 stealth extension AND CDP Page.addScriptToEvaluateOnNewDocument).
+ * Generates self-contained JS stealth payload injected at document_start in MAIN world.
+ * - Preserves 100% native prototype integrity on Google Auth origins (accounts.google.com)
+ *   so Google BotGuard never flags "This browser or app may not be secure".
+ * - Masks Function.prototype.toString() as [native code] for all patched getters/methods.
+ * - Keeps navigator.webdriver === false (native Chrome) and genuine NavigatorUAData intact.
  */
 export function buildStealthInitScript(fp: FingerprintConfig): string {
   const cfgJson = JSON.stringify(fp);
   return `(function(){
-  if (window.__DANNY_STEALTH_INSTALLED__) return;
-  window.__DANNY_STEALTH_INSTALLED__ = true;
+  const GUARD_SYM = Symbol.for('__db_fp_guard__');
+  if (window[GUARD_SYM]) return;
+  try { Object.defineProperty(window, GUARD_SYM, { value: true, enumerable: false, configurable: false }); } catch {}
+
+  // Keep Google Auth / BotGuard origins 100% native (zero JS prototype tampering)
+  try {
+    const h = (location && location.hostname ? location.hostname : '').toLowerCase();
+    if (
+      h === 'accounts.google.com' ||
+      h.endsWith('.accounts.google.com') ||
+      h === 'accounts.youtube.com' ||
+      h === 'gds.google.com' ||
+      h === 'ogs.google.com'
+    ) {
+      return;
+    }
+  } catch {}
+
   const FP = ${cfgJson};
 
-  // Seeded deterministic PRNG so Canvas/Audio/ClientRects noise stays identical per profile across reloads
+  // Native Function.prototype.toString cloak so patched getters/methods look indistinguishable from native C++ bindings
+  const nativeMap = new WeakMap();
+  const origToString = Function.prototype.toString;
+  const cloakedToString = function toString() {
+    if (nativeMap.has(this)) return nativeMap.get(this);
+    return origToString.apply(this, arguments);
+  };
+  nativeMap.set(cloakedToString, 'function toString() { [native code] }');
+  try {
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: cloakedToString,
+      writable: true,
+      configurable: true,
+    });
+  } catch {}
+
+  const maskFn = (fn, nativeName) => {
+    nativeMap.set(fn, 'function ' + nativeName + '() { [native code] }');
+    return fn;
+  };
+
   function makePrng(seed) {
     let a = seed >>> 0;
     return function() {
@@ -206,80 +245,53 @@ export function buildStealthInitScript(fp: FingerprintConfig): string {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
+
   const defineGetter = (obj, prop, val) => {
     try {
-      Object.defineProperty(obj, prop, { get: () => val, configurable: true });
+      const getter = maskFn(function() { return val; }, 'get ' + prop);
+      Object.defineProperty(obj, prop, { get: getter, configurable: true, enumerable: true });
     } catch {}
   };
 
-  // 1. Core Navigator & Automation Stealth
-  defineGetter(Navigator.prototype, 'webdriver', undefined);
-  defineGetter(Navigator.prototype, 'platform', FP.platform);
-  defineGetter(Navigator.prototype, 'vendor', FP.vendor);
+  // 1. Core Navigator stealth (only patch webdriver if browser exposed true; real Chrome returns false)
+  if (navigator.webdriver === true) {
+    defineGetter(Navigator.prototype, 'webdriver', false);
+  }
   defineGetter(Navigator.prototype, 'hardwareConcurrency', FP.hardwareConcurrency);
   defineGetter(Navigator.prototype, 'deviceMemory', FP.deviceMemory);
-  defineGetter(Navigator.prototype, 'maxTouchPoints', FP.maxTouchPoints);
+  if (FP.isMobile) {
+    defineGetter(Navigator.prototype, 'platform', FP.platform);
+    defineGetter(Navigator.prototype, 'maxTouchPoints', FP.maxTouchPoints);
+  }
   defineGetter(Navigator.prototype, 'language', FP.locale);
   defineGetter(Navigator.prototype, 'languages', Object.freeze([...FP.languages]));
 
-  // 2. Client Hints (navigator.userAgentData)
-  if (!FP.os.includes('ios')) {
-    const major = String(FP.chromeMajor || '133');
-    const osName = FP.os === 'macos' ? 'macOS' : FP.os === 'linux' ? 'Linux' : FP.os === 'android' ? 'Android' : 'Windows';
-    const brands = [
-      { brand: 'Chromium', version: major },
-      { brand: 'Not(A:Brand', version: '24' },
-      { brand: 'Google Chrome', version: major }
-    ];
-    const uaData = {
-      brands,
-      mobile: Boolean(FP.isMobile),
-      platform: osName,
-      getHighEntropyValues: async (hints) => {
-        const res = {
-          brands,
-          mobile: Boolean(FP.isMobile),
-          platform: osName,
-          platformVersion: FP.os === 'windows' ? '15.0.0' : FP.os === 'macos' ? '14.6.0' : '14.0.0',
-          architecture: FP.os === 'android' ? 'arm' : 'x86',
-          bitness: '64',
-          model: FP.isMobile ? 'Pixel 8' : '',
-          uaFullVersion: major + '.0.0.0',
-          fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.version + '.0.0.0' }))
-        };
-        if (!Array.isArray(hints)) return res;
-        const filtered = { brands, mobile: res.mobile, platform: res.platform };
-        for (const h of hints) if (h in res) filtered[h] = res[h];
-        return filtered;
-      },
-      toJSON: () => ({ brands, mobile: Boolean(FP.isMobile), platform: osName })
-    };
-    defineGetter(Navigator.prototype, 'userAgentData', uaData);
-  }
-
-  // 3. Screen metrics
+  // 2. Screen metrics
   defineGetter(Screen.prototype, 'width', FP.screenWidth);
   defineGetter(Screen.prototype, 'height', FP.screenHeight);
   defineGetter(Screen.prototype, 'availWidth', FP.screenWidth);
   defineGetter(Screen.prototype, 'availHeight', Math.max(400, FP.screenHeight - (FP.isMobile ? 0 : 40)));
   defineGetter(Screen.prototype, 'colorDepth', 24);
   defineGetter(Screen.prototype, 'pixelDepth', 24);
-  defineGetter(window, 'devicePixelRatio', FP.deviceScaleFactor);
+  if (FP.isMobile) {
+    defineGetter(window, 'devicePixelRatio', FP.deviceScaleFactor);
+  }
 
-  // 4. WebGL1 & WebGL2 Vendor / Renderer spoofing
+  // 3. WebGL1 & WebGL2 Vendor / Renderer spoofing (native-masked)
   const patchWebgl = (proto) => {
     if (!proto || !proto.getParameter) return;
     const orig = proto.getParameter;
-    proto.getParameter = function(param) {
+    const wrapped = maskFn(function getParameter(param) {
       if (param === 37445) return FP.webglVendor;
       if (param === 37446) return FP.webglRenderer;
       return orig.apply(this, arguments);
-    };
+    }, 'getParameter');
+    proto.getParameter = wrapped;
   };
   if (typeof WebGLRenderingContext !== 'undefined') patchWebgl(WebGLRenderingContext.prototype);
   if (typeof WebGL2RenderingContext !== 'undefined') patchWebgl(WebGL2RenderingContext.prototype);
 
-  // 5. Canvas 2D deterministic noise
+  // 4. Canvas 2D deterministic noise (native-masked)
   if (FP.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {
     const applyNoise = (canvas) => {
       try {
@@ -295,59 +307,43 @@ export function buildStealthInitScript(fp: FingerprintConfig): string {
       } catch {}
     };
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function() {
+    HTMLCanvasElement.prototype.toDataURL = maskFn(function toDataURL() {
       applyNoise(this);
       return origToDataURL.apply(this, arguments);
-    };
+    }, 'toDataURL');
     const origToBlob = HTMLCanvasElement.prototype.toBlob;
-    HTMLCanvasElement.prototype.toBlob = function() {
+    HTMLCanvasElement.prototype.toBlob = maskFn(function toBlob() {
       applyNoise(this);
       return origToBlob.apply(this, arguments);
-    };
+    }, 'toBlob');
   }
 
-  // 6. AudioContext deterministic micro-noise
+  // 5. AudioContext deterministic micro-noise (native-masked)
   if (FP.audioNoise && typeof AudioBuffer !== 'undefined') {
     const origGetChannelData = AudioBuffer.prototype.getChannelData;
-    AudioBuffer.prototype.getChannelData = function() {
+    const noisedSet = new WeakSet();
+    AudioBuffer.prototype.getChannelData = maskFn(function getChannelData() {
       const data = origGetChannelData.apply(this, arguments);
-      if (data && !data.__dannyNoised) {
+      if (data && !noisedSet.has(data)) {
         const rnd = makePrng(FP.seed ^ 0x9e3779b9);
         for (let i = 0; i < data.length; i += 100) {
           data[i] = data[i] + (rnd() - 0.5) * 1e-7;
         }
-        try { Object.defineProperty(data, '__dannyNoised', { value: true }); } catch {}
+        noisedSet.add(data);
       }
       return data;
-    };
+    }, 'getChannelData');
   }
 
-  // 7. ClientRects subtle deterministic jitter
-  if (FP.clientRectsNoise && typeof Element !== 'undefined') {
-    const rnd = makePrng(FP.seed ^ 0x517cc1b7);
-    const dx = (rnd() - 0.5) * 0.0002;
-    const dy = (rnd() - 0.5) * 0.0002;
-    const origRect = Element.prototype.getBoundingClientRect;
-    Element.prototype.getBoundingClientRect = function() {
-      const r = origRect.apply(this, arguments);
-      if (!r || (r.width === 0 && r.height === 0)) return r;
-      try {
-        return new DOMRect(r.x + dx, r.y + dy, r.width, r.height);
-      } catch {
-        return r;
-      }
-    };
-  }
-
-  // 8. Permissions API stealth
+  // 6. Permissions API stealth (native-masked)
   if (navigator.permissions && navigator.permissions.query) {
-    const origQuery = navigator.permissions.query.bind(navigator.permissions);
-    navigator.permissions.query = (params) => {
+    const origQuery = navigator.permissions.query;
+    navigator.permissions.query = maskFn(function query(params) {
       if (params && params.name === 'notifications') {
         return Promise.resolve({ state: Notification.permission, onchange: null });
       }
-      return origQuery(params);
-    };
+      return origQuery.apply(this, arguments);
+    }, 'query');
   }
 })();`;
 }
