@@ -23,13 +23,20 @@ function readEnvFallback(key: string): string {
 }
 
 export function buildOmniServicesShim(profile: { id: number; name: string; os: string }) {
+  const writeData = (filePath: string, content: unknown) => {
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8');
+    return true;
+  };
   return {
     file: {
       read: async (filePath: string) => readFileSync(filePath, 'utf8'),
-      write: async (filePath: string, content: string) => {
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8');
-        return true;
+      write: async (filePath: string, content: string) => writeData(filePath, content),
+      export: async (data: unknown, opts?: { path?: string; format?: string; onConflict?: string } | string) => {
+        const targetPath = typeof opts === 'string' ? opts : String(opts?.path || '');
+        if (!targetPath) return false;
+        const formatted = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+        return writeData(targetPath, formatted);
       },
       exists: async (filePath: string) => existsSync(filePath),
     },

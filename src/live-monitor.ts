@@ -17,10 +17,13 @@ async function captureThrottledShot(profileId: number): Promise<CachedShot | nul
   }
   const page = getActivePage(profileId);
   if (!page || page.isClosed()) return null;
+  const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([p.catch(() => fallback), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
   try {
     const [buf, title] = await Promise.all([
-      page.screenshot({ type: 'jpeg', quality: 45, timeout: 3000 }).catch(() => null),
-      page.title().catch(() => ''),
+      withTimeout(page.screenshot({ type: 'jpeg', quality: 45, timeout: 2200 }), 2500, null as Buffer | null),
+      withTimeout(page.title(), 1200, ''),
     ]);
     const url = page.url();
     if (!buf) return cached || null;

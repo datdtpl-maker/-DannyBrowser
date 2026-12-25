@@ -1,6 +1,6 @@
 // TypeScript (Node.js ESM, Windows) — Isolated Chrome Anti-Detect Profile Launcher & CDP Session Manager
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
@@ -214,6 +214,20 @@ async function applyCdpOverrides(page: Page, fp: FingerprintConfig, windowMode =
           platform: fp.platform,
         })
         .catch(() => {});
+    } else if (windowMode === 'hidden') {
+      // Strip "HeadlessChrome" token when running --headless=new so Google/GA4 see standard Chromium UA
+      const ver = (await cdp.send('Browser.getVersion').catch(() => null)) as { userAgent?: string } | null;
+      const rawUa = String(ver?.userAgent || fp.userAgent || '');
+      const cleanUa = rawUa.replace(/HeadlessChrome/gi, 'Chrome');
+      if (cleanUa && /HeadlessChrome/i.test(rawUa)) {
+        await cdp
+          .send('Network.setUserAgentOverride', {
+            userAgent: cleanUa,
+            acceptLanguage: fp.languages.join(','),
+            platform: fp.platform,
+          })
+          .catch(() => {});
+      }
     }
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone }).catch(() => {});
     await cdp.send('Emulation.setLocaleOverride', { locale: fp.locale }).catch(() => {});
@@ -509,6 +523,7 @@ export async function openProfile(
       '--mute-audio',
       ...(isHidden
         ? [
+            '--headless=new',
             '--disable-site-isolation-trials',
             '--process-per-site',
             '--renderer-process-limit=1',
@@ -683,6 +698,17 @@ export async function openProfile(
         void syncLiveCookiesToDb(profile.id, context, activeP, false);
       }, 5_000);
 
+      const killProcessTree = (pid: number) => {
+        if (!pid || pid <= 0) return;
+        if (process.platform === 'win32') {
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+        } else {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {}
+        }
+      };
+
       const cleanup = async () => {
         if (!activeSessions.has(profile.id)) return;
         if (session.cookieSyncTimer) clearInterval(session.cookieSyncTimer);
@@ -690,6 +716,12 @@ export async function openProfile(
         activeSessions.delete(profile.id);
         updateProfile(profile.id, { status: 'stopped' });
         if (tunnel) await tunnel.close().catch(() => {});
+        // Prevent zombie Chrome trees on Windows if CDP disconnects while browser process stays alive
+        if (proc.exitCode === null && !proc.killed && proc.pid) {
+          setTimeout(() => {
+            if (proc.exitCode === null && proc.pid) killProcessTree(proc.pid);
+          }, 2000);
+        }
         // Re-check saved cookie status right after Chrome closes via X button
         void checkProfileCookieLiveHttp(profile.id).catch(() => {});
       };
@@ -731,27 +763,39 @@ export async function closeProfile(profileId: number): Promise<boolean> {
   }
   if (sess.cookieSyncTimer) clearInterval(sess.cookieSyncTimer);
   activeSessions.delete(profileId);
+  const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+    Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
   try {
-    await syncLiveCookiesToDb(profileId, sess.context, sess.page, false);
+    await withTimeout(syncLiveCookiesToDb(profileId, sess.context, sess.page, false), 3500);
     updateProfile(profileId, { status: 'stopped' });
   } catch {
     updateProfile(profileId, { status: 'stopped' });
   }
-  // Graceful Chromium shutdown via CDP Browser.close so NetworkService flushes SQLite Cookies cleanly to disk!
+  // Graceful Chromium shutdown via CDP Browser.close (hard-capped at 3s so hung tabs never block a worker!)
   try {
-    const cdp = await sess.context.newCDPSession(sess.page);
-    await cdp.send('Browser.close').catch(() => {});
+    const activeP = sess.context.pages().find((p) => !p.isClosed()) || sess.page;
+    const cdp = await withTimeout(sess.context.newCDPSession(activeP), 2500);
+    if (cdp) {
+      await withTimeout(cdp.send('Browser.close').catch(() => {}), 2500);
+    } else {
+      await withTimeout(sess.browser.close().catch(() => {}), 2500);
+    }
   } catch {
-    await sess.browser.close().catch(() => {});
+    await withTimeout(sess.browser.close().catch(() => {}), 2500);
   }
   await new Promise<void>((resolve) => {
     if (sess.proc.exitCode !== null || sess.proc.killed) return resolve();
     const timer = setTimeout(() => {
       try {
-        if (!sess.proc.killed) sess.proc.kill('SIGTERM');
+        if (process.platform === 'win32' && sess.pid > 0) {
+          execFile('taskkill', ['/PID', String(sess.pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+          return;
+        }
+        if (!sess.proc.killed) sess.proc.kill('SIGKILL');
       } catch {}
       resolve();
-    }, 5500);
+    }, 3500);
     sess.proc.once('exit', () => {
       clearTimeout(timer);
       resolve();
